@@ -8,8 +8,9 @@ if [[ "$(uname -m)" != arm64 || ! -f /opt/homebrew/opt/mpv/lib/libmpv.2.dylib ]]
 fi
 
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
-xcrun swift build --configuration release --arch arm64
-built="$(xcrun swift build --configuration release --arch arm64 --show-bin-path)"
+build_args=(--configuration release --arch arm64 --scratch-path .build/release-package)
+xcrun swift build "${build_args[@]}"
+built="$(xcrun swift build "${build_args[@]}" --show-bin-path)"
 mkdir -p build
 stage="$(mktemp -d "$PWD/build/release.XXXXXXXX")"
 app="$stage/PAKFLIX.app"
