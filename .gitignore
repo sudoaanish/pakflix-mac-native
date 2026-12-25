@@ -1,0 +1,10 @@
+# Local Swift and application artifacts (including isolated QA bundles).
+.build/
+build/
+.DS_Store
+__pycache__/
+
+.v1-test.log
+.v1-build.log
+
+.v1-test-final.log
