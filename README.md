@@ -4,7 +4,7 @@
 
 **A native Jellyfin client for macOS.**
 
-Browse your movies and shows, pick up where you left off, and play bonus clips straight from your library.
+Direct Play movies and TV, hear multichannel sound through AVFoundation, and keep listening to audiobooks while you browse your Jellyfin library.
 
 <a href="https://github.com/sudoaanish/pakflix-mac-native/releases/latest"><img src="https://img.shields.io/github/v/release/sudoaanish/pakflix-mac-native?style=for-the-badge&amp;label=Download&amp;color=287C12&amp;logo=github" alt="Download the latest release" /></a>
 <a href="#install"><img src="https://img.shields.io/badge/macOS-26%2B-30343B?style=for-the-badge&amp;logo=apple&amp;logoColor=white" alt="macOS 26 or later" /></a>
@@ -19,23 +19,31 @@ Browse your movies and shows, pick up where you left off, and play bonus clips s
 
 ## Features
 
-### Browse and pick up where you left off
+### Playback built for Mac
 
-Home brings together featured titles, Continue Watching, Next Up, recent additions, and collections. Search for a title or hover over a card to see its artwork, synopsis, and quick actions.
+Direct Play compatible files and use VideoToolbox hardware decoding. AVFoundation supports multichannel output, including 5.1 on tested material. Choose audio and subtitle tracks, change streaming quality, and jump to a chapter or preview a scene from the timeline when Jellyfin provides preview images.
 
-![A hover preview for The Office with a synopsis, Play, and More Info](docs/images/library-preview.jpg)
+Open **Playback Diagnostics** to see Direct Play or transcoding, the active decoder, audio layout, and subtitle selection.
 
-### Control playback
+![PAKFLIX playing a TV episode with Direct Play and multichannel audio diagnostics](docs/images/playback-diagnostics.jpg)
 
-Pick audio and subtitle tracks, change quality, or jump through chapters. Hover over the timeline for a preview when Jellyfin has preview images. For TV episodes, the player shows the series name alongside the season and episode number.
+### An audiobook player that keeps your place
 
-Open **Playback Diagnostics** to check whether Jellyfin is direct playing or transcoding and see the active decoder, audio layout, and subtitle track.
+Find books by author or series, browse square covers, and start from **Continue Listening**. See the current chapter and time left at your chosen speed. Use smart rewind after a long pause, save bookmarks with notes, or stop at the end of a chapter with the sleep timer.
 
-![PAKFLIX playing an episode of Lost with the playback controls and Direct Play diagnostics visible](docs/images/playback-diagnostics.jpg)
+Go back to browsing while the book keeps playing. The listening strip, menu bar player, and floating mini-player keep controls within reach.
 
-### Find the bonus clips
+![The audiobook player with a square cover, ambient lighting, and named chapters](docs/images/audiobook-player.jpg)
 
-Special Features are grouped by type, such as Behind the Scenes, Deleted Scenes, and Featurettes. Click a clip to play it. Watched clips show a green checkmark, and **See All** opens the full category when a row has more clips.
+### Find your next watch
+
+**Continue Watching** and **Next Up** put your library progress on Home. Hover over a title for a synopsis and quick actions. During TV playback, the header shows the show name, season, and episode.
+
+![A library hover preview with a synopsis and quick actions](docs/images/library-preview.jpg)
+
+### Play bonus features in one click
+
+Browse deleted scenes, behind-the-scenes clips, interviews, and other extras in their own rows with clip artwork and runtime. Click to play and spot finished clips by the green checkmark. Open **See All** for longer rows.
 
 ## Install
 
@@ -52,6 +60,10 @@ You’ll need an **Apple Silicon Mac running macOS 26 or later**, [Homebrew](htt
 
 The app is ad hoc signed. If macOS blocks the first launch, verify that you downloaded it from the official Releases page, then follow [Apple’s Open Anyway steps](https://support.apple.com/en-us/102445). A SHA‑256 checksum is available alongside the ZIP.
 
+### Update PAKFLIX
+
+Starting with 2.0.0, choose **PAKFLIX → Check for Updates…** to see release notes and install a signed update. If you have 1.0.0, install 2.0.0 from Releases once to get the updater. macOS may ask you to approve access to your saved Jellyfin sign-in after an update.
+
 ## Connect to Jellyfin
 
 Enter your server address, including the port or path if your server uses one, then sign in with your Jellyfin account. PAKFLIX stores your saved credentials in the macOS Keychain.
@@ -64,10 +76,10 @@ On an Apple Silicon Mac running macOS 26 or later, install Xcode and Homebrew mp
 
 ```sh
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swift test
-./Scripts/build-release.sh
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swift run PAKFLIX
 ```
 
-The build script writes the app and ZIP to `build/`. Set `DEVELOPER_DIR` if your Xcode is installed elsewhere.
+Set `DEVELOPER_DIR` if your Xcode is installed elsewhere. See [release packaging](docs/release-updater.md) for building and signing update archives.
 
 ## License
 

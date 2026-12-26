@@ -28,7 +28,13 @@ struct AppEnvironment: Sendable {
     static let gatewayNamespace = "PAKFLIX-GatewayTest"
 #endif
     static let releaseBundleID = "com.pakflix.mac"
+#if PAKFLIX_UPDATE_QA
+    static let qaBundleID = "com.pakflix.mac.updateqa"
+    static let qaNamespace = "PAKFLIX-UpdateQA"
+#else
     static let qaBundleID = "com.pakflix.mac.qa"
+    static let qaNamespace = "PAKFLIX-QA"
+#endif
     static let previewBundleID = "com.pakflix.phase25.refresh.preview"
     static var compiledVariant: Variant {
 #if PAKFLIX_GATEWAY_TEST
@@ -63,24 +69,28 @@ struct AppEnvironment: Sendable {
     var isIsolated: Bool { isQA || isGatewayTest }
     private var isPublicRelease: Bool { variant == .production && bundleID == Self.releaseBundleID }
     var isQA: Bool { variant == .qa }
-    var displayName: String { isGatewayTest ? Self.gatewayName : (isQA ? "PAKFLIX QA" : "PAKFLIX") }
+    var displayName: String {
+        if isGatewayTest { return Self.gatewayName }
+        if isQA { return Bundle.main.infoDictionary?["CFBundleDisplayName"] as? String ?? "PAKFLIX QA" }
+        return "PAKFLIX"
+    }
     var defaultsDomain: String { isGatewayTest ? Self.gatewayBundleID + ".preferences.v1" : (isQA ? Self.qaBundleID + ".preferences.v1" : bundleID) }
-    var keychainService: String { isGatewayTest ? Self.gatewayBundleID + ".credentials.v1" : (isQA ? "com.pakflix.mac.qa.credentials.v1" : (isPublicRelease ? Self.releaseBundleID + ".credentials.v1" : "com.pakflix.native.credentials.v1")) }
+    var keychainService: String { isGatewayTest ? Self.gatewayBundleID + ".credentials.v1" : (isQA ? Self.qaBundleID + ".credentials.v1" : (isPublicRelease ? Self.releaseBundleID + ".credentials.v1" : "com.pakflix.native.credentials.v1")) }
     var keychainAccount: String { "jellyfin" }
-    var applicationSupport: URL { home.appendingPathComponent("Library/Application Support/" + (isGatewayTest ? Self.gatewayNamespace : (isQA ? "PAKFLIX-QA" : (isPublicRelease ? "PAKFLIX-Mac" : "PAKFLIX-Native"))), isDirectory: true) }
+    var applicationSupport: URL { home.appendingPathComponent("Library/Application Support/" + (isGatewayTest ? Self.gatewayNamespace : (isQA ? Self.qaNamespace : (isPublicRelease ? "PAKFLIX-Mac" : "PAKFLIX-Native"))), isDirectory: true) }
     var journalURL: URL { applicationSupport.appendingPathComponent("AuthState/v1/state.json") }
     var legacyURL: URL? { (isIsolated || isPublicRelease) ? nil : home.appendingPathComponent("Library/Application Support/PAKFLIX/session.json") }
     var cacheRoot: URL {
         if isPublicRelease { return caches.appendingPathComponent("PAKFLIX-Mac", isDirectory: true) }
-        return caches.appendingPathComponent(isGatewayTest ? Self.gatewayNamespace : (isQA ? "PAKFLIX-QA" : "PAKFLIX"), isDirectory: true)
+        return caches.appendingPathComponent(isGatewayTest ? Self.gatewayNamespace : (isQA ? Self.qaNamespace : "PAKFLIX"), isDirectory: true)
     }
     var metadataRoot: URL { cacheRoot.appendingPathComponent("Metadata", isDirectory: true) }
     var artworkRoot: URL { cacheRoot.appendingPathComponent("Artwork", isDirectory: true) }
     var subtitleRoot: URL {
         if isPublicRelease { return temporary.appendingPathComponent("PAKFLIX-Mac-Subtitles-v2", isDirectory: true) }
-        return temporary.appendingPathComponent(isGatewayTest ? Self.gatewayNamespace + "-Subtitles-v2" : (isQA ? "PAKFLIX-QA-Subtitles-v2" : "PAKFLIX-Subtitles-v2"), isDirectory: true)
+        return temporary.appendingPathComponent(isGatewayTest ? Self.gatewayNamespace + "-Subtitles-v2" : (isQA ? Self.qaNamespace + "-Subtitles-v2" : "PAKFLIX-Subtitles-v2"), isDirectory: true)
     }
-    var logsRoot: URL { home.appendingPathComponent("Library/Logs/" + (isGatewayTest ? Self.gatewayNamespace : (isQA ? "PAKFLIX-QA" : (isPublicRelease ? "PAKFLIX-Mac" : "PAKFLIX-Native"))), isDirectory: true) }
+    var logsRoot: URL { home.appendingPathComponent("Library/Logs/" + (isGatewayTest ? Self.gatewayNamespace : (isQA ? Self.qaNamespace : (isPublicRelease ? "PAKFLIX-Mac" : "PAKFLIX-Native"))), isDirectory: true) }
     var legacyAudioDefaultsDomain: String? { (isIsolated || isPublicRelease) ? nil : "com.pakflix.phase25.workspace.preview" }
     var preferences: UserDefaults {
         // No silent fallback to standard defaults if a QA suite cannot initialize.

@@ -6,24 +6,44 @@ import SwiftUI
 final class AppCommandRouter: NSObject, NSMenuItemValidation {
     let model: AppModel
     weak var window: NSWindow?
+    weak var audiobookControls: AudiobookMacControls?
+    private let releaseUpdater = ReleaseUpdater()
     let preview: HoverPreview
     init(model: AppModel, preview: HoverPreview) { self.model = model; self.preview = preview }
-    @objc func destination(_ sender: NSMenuItem) { preview.dismiss(); model.show([Screen.home, .originals, .movies, .shows][sender.tag]) }
+    @objc func destination(_ sender: NSMenuItem) { preview.dismiss(); if model.navigationTabs.indices.contains(sender.tag) { model.show(model.navigationTabs[sender.tag].screen) } }
     @objc func search(_ sender: Any?) { preview.dismiss(); model.searchFocusPending = true; model.show(.search); model.searchFocusGeneration += 1 }
     @objc func back(_ sender: Any?) { preview.dismiss(); model.back() }
     @objc func fullscreen(_ sender: Any?) { window?.toggleFullScreen(nil) }
-    @objc func toggle(_ sender: Any?) { model.player.toggle() }
-    @objc func rewind(_ sender: Any?) { model.player.seekBy(-10) }
-    @objc func forward(_ sender: Any?) { model.player.seekBy(10) }
+    @objc func toggle(_ sender: Any?) { if model.activeAudiobook != nil { model.toggleAudiobook() } else { model.player.toggle() } }
+    @objc func rewind(_ sender: Any?) { if model.activeAudiobook != nil { model.audiobookSkip(backward: true) } else { model.player.seekBy(-10) } }
+    @objc func forward(_ sender: Any?) { if model.activeAudiobook != nil { model.audiobookSkip(backward: false) } else { model.player.seekBy(10) } }
+    @objc func floatingAudiobook(_ sender: Any?) { audiobookControls?.showFloatingPlayer() }
     @objc func refresh(_ sender: Any?) { model.refreshVisible() }
+    @objc func showAbout(_ sender: Any?) {
+        let credits = NSMutableAttributedString(string: "Developed by Aanish Farrukh (")
+        credits.append(NSAttributedString(string: "sudoaanish", attributes: [
+            .link: URL(string: "https://github.com/sudoaanish")!
+        ]))
+        credits.append(NSAttributedString(string: ")"))
+
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        credits.addAttributes([
+            .paragraphStyle: paragraph,
+            .font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)
+        ], range: NSRange(location: 0, length: credits.length))
+        NSApp.orderFrontStandardAboutPanel(options: [.credits: credits])
+    }
+
     @objc func help(_ sender: Any?) {
         let alert = NSAlert(); alert.messageText = "Welcome to PAKFLIX"
-        alert.informativeText = "Command-F searches your library. Command-1 through Command-4 switch sections. Click video to play or pause; double-click it for fullscreen. Space plays or pauses, and arrow keys seek ten seconds. Escape closes a preview, exits fullscreen, or returns to browsing."
+        alert.informativeText = "Command-F searches your library. Command-1 through Command-5 switch available sections. Click video to play or pause; double-click it for fullscreen. Space plays or pauses, and arrow keys seek ten seconds. Escape closes a preview, exits fullscreen, or returns to browsing."
         if let window { alert.beginSheetModal(for: window) }
     }
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        if [#selector(toggle(_:)), #selector(rewind(_:)), #selector(forward(_:))].contains(item.action) { return model.screen == .player && model.player.mediaOpened && !model.playbackLoading }
-        if item.action == #selector(destination(_:)) || item.action == #selector(search(_:)) { return model.session != nil && model.screen != .player }
+        if item.action == #selector(floatingAudiobook(_:)) { return model.activeAudiobook != nil }
+        if [#selector(toggle(_:)), #selector(rewind(_:)), #selector(forward(_:))].contains(item.action) { return (model.screen == .player || model.activeAudiobook != nil) && model.player.mediaOpened && !model.playbackLoading }
+        if item.action == #selector(destination(_:)), item.tag == 4 { return model.session != nil && model.screen != .player && !model.audiobookLibraries.isEmpty }; if item.action == #selector(destination(_:)) || item.action == #selector(search(_:)) { return model.session != nil && model.screen != .player }
         return true
     }
     func installMenus() {
@@ -34,7 +54,8 @@ final class AppCommandRouter: NSObject, NSMenuItemValidation {
         }
         let name = AppEnvironment.current.displayName
         let app = section(name)
-        let about = NSMenuItem(title: "About \(name)", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: ""); app.addItem(about)
+        command(app, "About \(name)", #selector(showAbout(_:)))
+        releaseUpdater?.addMenuItem(to: app)
         app.addItem(.separator())
         app.addItem(withTitle: "Hide \(name)", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         let others = app.addItem(withTitle: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h"); others.keyEquivalentModifierMask = [.command, .option]
@@ -47,16 +68,17 @@ final class AppCommandRouter: NSObject, NSMenuItemValidation {
         command(view, "Search", #selector(search(_:)), "f")
         command(view, "Refresh", #selector(refresh(_:)), "r")
         view.addItem(.separator())
-        for (i, name) in ["Home", "Originals", "Movies", "TV Shows"].enumerated() { command(view, name, #selector(destination(_:)), String(i + 1)).tag = i }
+        for (i, name) in ["Home", "Originals", "Movies", "TV Shows", "Audiobooks"].enumerated() { command(view, name, #selector(destination(_:)), String(i + 1)).tag = i }
         view.addItem(.separator()); command(view, "Enter Full Screen", #selector(fullscreen(_:)), "f", modifiers: [.control, .command])
         let playback = section("Playback")
         command(playback, "Play / Pause", #selector(toggle(_:)), " ", modifiers: [])
-        command(playback, "Back 10 Seconds", #selector(rewind(_:)))
-        command(playback, "Forward 10 Seconds", #selector(forward(_:)))
+        command(playback, "Skip Back", #selector(rewind(_:)))
+        command(playback, "Skip Forward", #selector(forward(_:)))
         let windows = section("Window")
         windows.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         windows.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
         windows.addItem(withTitle: "Bring All to Front", action: #selector(NSApplication.arrangeInFront(_:)), keyEquivalent: "")
+        command(windows, "Audiobook Mini-Player", #selector(floatingAudiobook(_:)))
         NSApp.windowsMenu = windows
         let helpMenu = section("Help"); command(helpMenu, "PAKFLIX Help", #selector(help(_:)))
         NSApp.helpMenu = helpMenu; NSApp.mainMenu = main
@@ -94,23 +116,22 @@ private struct ToolbarBrand: View {
 private struct ToolbarNavigation: View {
     @ObservedObject var model: AppModel
     let compact: Bool
-    private let destinations: [Screen] = [.home, .originals, .movies, .shows]
-    private let names = ["Home", "Originals", "Movies", "TV Shows"]
+    private var tabs: [(screen: Screen, name: String)] { model.navigationTabs }
     var body: some View {
         Group {
             if compact {
                 Menu {
-                    ForEach(0..<4) { i in Button(names[i]) { model.show(destinations[i]) } }
-                } label: { Text(names[destinations.firstIndex(of: model.navigationSection) ?? 0]).font(.system(size: 14, weight: .semibold)) }
+                    ForEach(tabs.indices, id: \.self) { i in Button(tabs[i].name) { model.show(tabs[i].screen) } }
+                } label: { Text(tabs.first { model.isSelectedTab($0.screen) }?.name ?? "Home").font(.system(size: 14, weight: .semibold)) }
                 .menuStyle(.borderlessButton).frame(width: 155)
             } else {
                 HStack(spacing: 5) {
-                    ForEach(0..<4) { i in
-                        Button { model.show(destinations[i]) } label: {
-                            Text(names[i]).font(.system(size: 13, weight: .semibold)).padding(.horizontal, 10).frame(height: 36)
-                                .background(Capsule().fill(model.navigationSection == destinations[i] ? Color.white.opacity(0.13) : .clear))
-                                .overlay(alignment: .bottom) { if model.navigationSection == destinations[i] { Capsule().fill(Brand.green).frame(width: 18, height: 2) } }
-                        }.buttonStyle(QuietButtonStyle()).help("\(names[i]) (⌘\(i + 1))")
+                    ForEach(tabs.indices, id: \.self) { i in
+                        Button { model.show(tabs[i].screen) } label: {
+                            Text(tabs[i].name).font(.system(size: 13, weight: .semibold)).padding(.horizontal, 10).frame(height: 36)
+                                .background(Capsule().fill(model.isSelectedTab(tabs[i].screen) ? Color.white.opacity(0.13) : .clear))
+                                .overlay(alignment: .bottom) { if model.isSelectedTab(tabs[i].screen) { Capsule().fill(Brand.green).frame(width: 18, height: 2) } }
+                        }.buttonStyle(QuietButtonStyle()).help("\(tabs[i].name) (⌘\(i + 1))")
                     }
                 }
             }

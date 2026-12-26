@@ -19,23 +19,36 @@ struct RootView: View {
                     else {
                         switch model.screen {
                         case .home: HomeView(model: model)
-                        case .originals, .movies, .shows, .genre, .originalsGenre: CatalogView(model: model, target: model.screen)
+                        case .originals, .movies, .shows, .genre, .originalsGenre, .audiobooks: CatalogView(model: model, target: model.screen)
                         case .search: SearchView(model: model)
-                        case .details: DetailsView(model: model).id(model.bookmarkKey)
+                        case .details:
+                            if let item = model.selectedItem, item.isAudiobook {
+                                AudiobookDetailsView(model: model, item: item).id(item.id)
+                            } else { DetailsView(model: model).id(model.bookmarkKey) }
                         case .extrasGrid(let grid): ExtrasGridView(model: model, grid: grid).id(grid.key)
-                        case .player: PlayerView(model: model)
+                        case .player:
+                            if let item = model.currentChoice?.item ?? model.requestedItem, item.isAudiobook {
+                                AudiobookPlayerView(model: model, player: model.player, item: item).id(item.id)
+                            } else { PlayerView(model: model) }
                         }
                     }
                 }.id(model.sessionGeneration).frame(maxWidth: .infinity, maxHeight: .infinity)
                  .padding(.top,model.session != nil && model.screen != .player && model.screen != .home ? 72 : 0)
+                 .padding(.bottom, model.screen != .player && model.activeAudiobook != nil ? 76 : 0)
                  .animation(Brand.spring(reduced: reduceMotion), value: model.screen)
+                if model.session != nil && model.screen != .player, let book = model.activeAudiobook {
+                    VStack { Spacer(); AudiobookMiniControls(model: model, player: model.player, item: book) }
+                        .padding(.horizontal, 28).padding(.bottom, 16).zIndex(25)
+                }
                 if model.session != nil && model.screen != .player { FloatingNavigation(model:model,router:router,width:geometry.size.width).id(model.sessionGeneration).zIndex(30) }
                 if let item = preview.item, model.session != nil, preview.sessionGeneration == model.sessionGeneration {
-                    let width: CGFloat = min(380, max(300, preview.bounds.width * 1.15))
-                    let height: CGFloat = (width - 32) * 9 / 16 + 200
+                    let width: CGFloat = item.isAudiobook
+                        ? min(292, max(180, geometry.size.height - 190))
+                        : min(380, max(300, preview.bounds.width * 1.15))
+                    let height = (width - 32) * 9 / 16 + 200
                     let x = min(max(12, preview.bounds.midX - width / 2), max(12, geometry.size.width - width - 12))
                     let y = min(max(12, preview.bounds.minY - 12), max(12, geometry.size.height - height - 12))
-                    ExpandedPreview(model:model,item:item,source:preview.bounds,target:CGRect(x:x,y:y,width:width,height:height))
+                    ExpandedPreview(model:model,item:item,source:preview.bounds,target:CGRect(x:x,y:y,width:width,height:height),browserHeight:geometry.size.height)
                         .zIndex(20)
                 }
             }.environment(\.browserWidth, geometry.size.width).environment(\.browserHeight, geometry.size.height)
@@ -89,7 +102,12 @@ struct RootView: View {
                     extra.action(); return nil
                 }
                 if event.keyCode == 36, preview.item == nil, !(NSApp.keyWindow?.firstResponder is NSTextView), let focused = model.focusedCardItem {
-                    model.openDetails(focused); return nil
+                    if focused.isAudiobook, model.focusBookmarks[model.bookmarkKey] == "Continue Listening|" + focused.id {
+                        model.play(focused)
+                    } else {
+                        model.openDetails(focused)
+                    }
+                    return nil
                 }
                 if event.keyCode == 49, !(NSApp.keyWindow?.firstResponder is NSTextView), let focused = model.focusedCardItem {
                     if preview.item == nil, let anchor = model.focusedCardAnchor { preview.enter(focused, anchor: anchor, keyboard: true); return nil }
@@ -153,18 +171,20 @@ private struct MediaCard: View {
     @State private var sessionGeneration: UUID?
     @FocusState private var focused: Bool
     private var artworkType: String { style == .poster || item.kind == "Episode" || !item.hasBackdrop ? "Primary" : "Backdrop" }
-    private var artworkHeight: CGFloat { style == .poster ? width * 1.5 : width * 9 / 16 }
+    private var artworkHeight: CGFloat { item.isAudiobook ? width : style == .poster ? width * 1.5 : width * 9 / 16 }
     private var bookmark: String { context + "|" + item.id }
     var body: some View {
         Button {
             model.focusBookmarks[model.bookmarkKey] = bookmark
-            preview.dismiss(); model.openDetails(item)
+            preview.dismiss()
+            if item.isAudiobook && context == "Continue Listening" { model.play(item) }
+            else { model.openDetails(item) }
         } label: {
             VStack(alignment: .leading, spacing: 8) {
                 ZStack(alignment: .bottomLeading) {
-                    ArtworkView(api: model.api, item: item, type: artworkType, width: Int(width * 2))
+                    ArtworkView(api: model.api, item: item, type: artworkType, width: Int(width * 2), coverOverride: model.audiobookCover(item), localCover: model.audiobookLocalCoverURL(item))
                         .frame(width: width, height: artworkHeight).clipped().cornerRadius(Brand.cardRadius)
-                    if style == .landscape && item.runtimeTicks > 0 && item.resumeTicks > 0 {
+                    if (style == .landscape || item.isAudiobook) && item.runtimeTicks > 0 && item.resumeTicks > 0 {
                         VStack { Spacer(); WatchProgress(fraction: Double(item.resumeTicks) / Double(item.runtimeTicks))
                             .padding(.horizontal, 8).padding(.bottom, 6) }.frame(width: width, height: artworkHeight)
                     }
@@ -177,6 +197,14 @@ private struct MediaCard: View {
                 if item.kind == "Episode" {
                     Text("\(item.seasonNumber.map { "S\($0):" } ?? "")\(item.indexNumber.map { "E\($0) · " } ?? "")\(item.name)")
                         .font(Brand.metadata).foregroundColor(Brand.muted).lineLimit(1)
+                } else if item.isAudiobook {
+                    let number = item.seriesName != nil ? item.indexNumber.map(String.init)
+                        : model.audiobookMetadata[item.id]?.seriesPrimary?.position
+                    if let number { Text("Book " + number).font(Brand.metadata).foregroundColor(Brand.muted) }
+                    if item.runtimeTicks > 0 {
+                        Text(audiobookDuration(Double(item.runtimeTicks) / 10_000_000))
+                            .font(Brand.metadata).foregroundColor(Brand.muted)
+                    }
                 } else if let year = item.year { Text(String(year)).font(Brand.metadata).foregroundColor(Brand.muted) }
                 if style == .landscape && item.runtimeTicks > item.resumeTicks && item.resumeTicks > 0 {
                     Text("\(max(1, Int((item.runtimeTicks - item.resumeTicks) / 600_000_000))) min remaining").font(.system(size: 12)).foregroundColor(Brand.muted)
@@ -189,7 +217,10 @@ private struct MediaCard: View {
         .background(GeometryReader { geo in Color.clear.preference(key: CardBoundsKey.self, value: [anchorID: geo.frame(in: .named("browser"))]) })
         .opacity(preview.anchorID == anchorID && preview.item != nil ? 0 : 1)
         .onHover { hovered = $0 }
-        .onAppear { sessionGeneration = model.sessionGeneration; preview.items[anchorID] = item }
+        .onAppear {
+            sessionGeneration = model.sessionGeneration; preview.items[anchorID] = item
+            if item.isAudiobook { model.restoreAudiobookEdition(itemID: item.id) }
+        }
         .onDisappear {
             preview.items.removeValue(forKey: anchorID)
             if model.focusedCardAnchor == anchorID { model.focusedCardItem = nil; model.focusedCardAnchor = nil }
@@ -202,7 +233,7 @@ private struct MediaCard: View {
         .onAppear { if model.focusBookmarks[model.bookmarkKey] == bookmark { focused = true } }
         .onChange(of: model.focusRestorationGeneration) { _ in if model.focusBookmarks[model.bookmarkKey] == bookmark { focused = true } }
         .contextMenu {
-            Button(item.resumeTicks > 0 ? "Resume" : "Play") { preview.dismiss(); model.play(item) }
+            Button(item.resumeTicks > 0 ? "Resume" : item.isAudiobook ? "Listen" : "Play") { preview.dismiss(); model.play(item) }
             if item.extraType == nil {
                 Button("More Info") { preview.dismiss(); model.openDetails(item) }
                 Divider()
@@ -218,23 +249,47 @@ private struct ExpandedPreview: View {
     let item: MediaItem
     let source: CGRect
     let target: CGRect
+    let browserHeight: CGFloat
     @EnvironmentObject private var preview: HoverPreview
     @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var expanded = false
+    @State private var audiobookHeight: CGFloat = 0
+
+    private var panelBounds: CGRect {
+        guard item.isAudiobook, audiobookHeight > 0 else { return target }
+        let y = min(max(12, source.minY - 12), max(12, browserHeight - audiobookHeight - 12))
+        return CGRect(x: target.minX, y: y, width: target.width, height: audiobookHeight)
+    }
+
     var body: some View {
         let w = expanded ? target.width : source.width
         let sourcePoster = source.height > source.width * 1.3
-        let artHeight = expanded ? (w-32) * 9 / 16 : source.width * (sourcePoster ? 1.5 : 9 / 16)
-        let h = expanded ? target.height : artHeight
-        HoverPanel(model:model,item:item,artworkWidth:expanded ? w-32 : w,artworkHeight:artHeight,sourcePoster:sourcePoster)
-            .frame(width:expanded ? w-32 : w,height:expanded ? h-32 : h,alignment:.top)
-            .padding(expanded ? 16 : 0).frame(width:w,height:h).clipped()
-            .modifier(FloatingSurface()).shadow(color:.black.opacity(0.4),radius:18,y:8)
-            .position(x:expanded ? target.midX : source.midX,y:expanded ? target.midY : source.minY + h/2)
-            .onAppear {
-                preview.panelBounds = target
-                withAnimation(reduced ? .easeOut(duration:0.12) : .interactiveSpring(response:0.25,dampingFraction:1)) { expanded = true }
+        let artHeight = item.isAudiobook ? (expanded ? min(150, w - 32) : w) : expanded ? (w-32) * 9 / 16 : source.width * (sourcePoster ? 1.5 : 9 / 16)
+        let bounds = panelBounds
+        let h = expanded ? bounds.height : artHeight
+        let content = HoverPanel(model: model, item: item, artworkWidth: expanded ? w - 32 : w,
+                                 artworkHeight: artHeight, sourcePoster: sourcePoster)
+        Group {
+            if item.isAudiobook {
+                content.frame(width: expanded ? w - 32 : w)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(expanded ? 16 : 0)
+                    .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
+                        if expanded { audiobookHeight = height }
+                    }
+                    .frame(height: expanded ? nil : h, alignment: .top)
+            } else {
+                content.frame(width: expanded ? w - 32 : w, height: expanded ? h - 32 : h, alignment: .top)
+                    .padding(expanded ? 16 : 0).frame(width: w, height: h)
             }
+        }.clipped()
+            .modifier(FloatingSurface()).shadow(color: .black.opacity(0.4), radius: 18, y: 8)
+            .position(x: expanded ? bounds.midX : source.midX, y: expanded ? bounds.midY : source.minY + h / 2)
+            .onAppear {
+                preview.panelBounds = bounds
+                withAnimation(reduced ? .easeOut(duration: 0.12) : .interactiveSpring(response: 0.25, dampingFraction: 1)) { expanded = true }
+            }
+            .onChange(of: bounds) { _, value in preview.panelBounds = value }
             .onHover { preview.panelHover($0) }
     }
 }
@@ -251,25 +306,27 @@ private struct HoverPanel: View {
     @State private var keyMonitor: Any?
     var body: some View {
         VStack(alignment: .center, spacing: 10) {
-            ArtworkView(api: model.api, item: item, type: sourcePoster || item.kind == "Episode" || !item.hasBackdrop ? "Primary" : "Backdrop", width: 600)
-                .frame(height: artworkHeight).frame(maxWidth: .infinity).clipped().cornerRadius(6)
+            ArtworkView(api: model.api, item: item, type: item.isAudiobook || sourcePoster || item.kind == "Episode" || !item.hasBackdrop ? "Primary" : "Backdrop", width: 600, contentMode: item.isAudiobook ? .fit : nil, coverOverride: model.audiobookCover(item), localCover: model.audiobookLocalCoverURL(item))
+                .frame(width: item.isAudiobook ? artworkHeight : nil, height: artworkHeight).frame(maxWidth: .infinity).clipped().cornerRadius(6)
             Text(item.name).font(.headline).lineLimit(2).multilineTextAlignment(.center)
             HStack(spacing: 8) {
                 if let year = item.year { Text(String(year)) }
                 if !item.rating.isEmpty { Text(item.rating) }
-                if item.runtimeMinutes > 0 { Text("\(item.runtimeMinutes) min") }
+                if item.runtimeMinutes > 0 { Text(item.isAudiobook ? audiobookDuration(Double(item.runtimeTicks) / 10_000_000) : "\(item.runtimeMinutes) min") }
             }.font(.caption).foregroundColor(Brand.muted)
-            Text(item.overview).font(.caption).multilineTextAlignment(.center).lineLimit(3).foregroundColor(Brand.muted)
+            if let synopsis = item.isAudiobook ? model.audiobookSummary(item) : item.overview {
+                Text(synopsis).font(.caption).multilineTextAlignment(.center).lineLimit(3).foregroundColor(Brand.muted)
+            }
             GlassGroup { HStack {
                 if item.isPlayable || item.kind == "Series" || item.kind == "Season" {
-                    Button(item.resumeTicks > 0 ? "Resume" : "Play") { showingPlay() }
+                    Button(item.resumeTicks > 0 ? "Resume" : item.isAudiobook ? "Listen" : "Play") { showingPlay() }
                         .buttonStyle(ActionStyle(prominent: true)).focusable().focused($focusedAction, equals: .play)
                 }
                 if item.extraType == nil {
                     Button("More Info") { preview.dismiss(); model.openDetails(item) }.buttonStyle(ActionStyle()).focusable().focused($focusedAction, equals: .info)
                 }
             } }
-        }.task { if preview.keyboardOpened { try? await Task.sleep(nanoseconds: 100_000_000); focusedAction = .play } }
+        }.task(id: item.id) { if item.isAudiobook { model.restoreAudiobookEdition(itemID: item.id) }; if preview.keyboardOpened { try? await Task.sleep(nanoseconds: 100_000_000); focusedAction = .play } }
         .onAppear {
             keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
                 guard preview.keyboardOpened, event.window === model.window else { return event }
@@ -503,7 +560,7 @@ private struct GenreRail: View {
                     ProgressView("Loading titles…").font(Brand.metadata)
                 }.padding(.horizontal, inset ?? Brand.margin(width))
             }
-            if case .failed = bucket.phase { PhaseMessage(phase: bucket.phase) { model.loadCatalog(target, reset: true, pageSize: 18) } }
+            if case .failed = bucket.phase, !bucket.items.isEmpty { PhaseMessage(phase: bucket.phase) { model.loadCatalog(target, reset: true, pageSize: 18) } }
             ContentRail(model: model, title: name, items: bucket.items, style: .discovery, destination: target, inset: inset,
                         loading: bucket.loadingMore, error: bucket.moreError,
                         loadMore: { if bucket.hasMore && bucket.moreError == nil { model.loadCatalog(target, reset: false, pageSize: 18) } },
@@ -536,9 +593,12 @@ private struct HomeView: View {
                 if case .failed = model.homePhase { PhaseMessage(phase: model.homePhase) { Task { await model.refreshHome() } } }
                 if model.homePhase == .empty { PhaseMessage(phase: .empty) { Task { await model.refreshHome() } } }
                 MediaRail(model: model, title: "Continue Watching", items: model.resume, style: .landscape, rowKey: "resume")
+                MediaRail(model: model, title: "Continue Listening", items: model.continueListening, style: .poster)
                 MediaRail(model: model, title: "Next Up", items: model.nextUp, style: .landscape, rowKey: "next")
                 MediaRail(model: model, title: "Recently Added Movies", items: model.latestMovies, style: .discovery, destination: .movies, rowKey: "movies")
                 MediaRail(model: model, title: "Recently Added Shows", items: model.latestShows, style: .discovery, destination: .shows, rowKey: "shows")
+                MediaRail(model: model, title: "Audiobooks", items: model.latestAudiobooks, style: .poster,
+                          destination: model.audiobookLibraries.isEmpty ? nil : .audiobooks)
                 MediaRail(model: model, title: "Collections", items: model.collections, style: .discovery, rowKey: "collections")
                 ForEach(Array((model.genres[.movies] ?? []).prefix(2)), id: \.self) { name in GenreRail(model: model, kind: "Movie", name: name) }
                 ForEach(Array((model.genres[.shows] ?? []).prefix(2)), id: \.self) { name in GenreRail(model: model, kind: "Series", name: name) }
@@ -607,9 +667,14 @@ private struct CatalogView: View {
     @ObservedObject var model: AppModel
     let target: Screen
     @State private var pageSize = 42
+    @State private var folderNames: [String: String] = [:]
+    @State private var collectionNames: [String: [String]] = [:]
+    @State private var narrator: String?
+    private var grouping: AudiobookGrouping { target == .audiobooks ? model.audiobookGrouping : .title }
     private var title: String {
-        switch target { case .movies: return "Movies"; case .shows: return "TV Shows"; case .originals: return "PAKFLIX Originals"; case .genre(_, let name), .originalsGenre(let name): return name; case .search: return "Search Results"; default: return "Titles" }
+        switch target { case .audiobooks: return "Audiobooks"; case .movies: return "Movies"; case .shows: return "TV Shows"; case .originals: return "PAKFLIX Originals"; case .genre(_, let name), .originalsGenre(let name): return name; case .search: return "Search Results"; default: return "Titles" }
     }
+    private var narrators: [String] { Array(Set(bucket.items.flatMap { model.audiobookNarrators($0) })).sorted() }
     private var bucket: CatalogBucket { model.catalogs[target] ?? CatalogBucket() }
     private var options: CatalogOptions { model.catalogOptions[target] ?? CatalogOptions() }
     var body: some View {
@@ -623,7 +688,9 @@ private struct CatalogView: View {
                         HStack {
                             Text(title).font(Brand.page)
                             Spacer()
-                            if bucket.total > 0 { Text("\(bucket.total) titles").font(Brand.metadata).foregroundColor(Brand.muted) }
+                            if target == .audiobooks {
+                                audiobookFilters
+                            } else if bucket.total > 0 { Text("\(bucket.total) titles").font(Brand.metadata).foregroundColor(Brand.muted) }
                         }
                     }
                     if target == .movies || target == .shows {
@@ -665,24 +732,74 @@ private struct CatalogView: View {
                         if case .failed = bucket.phase { PhaseMessage(phase: bucket.phase) { model.loadCatalog(target, reset: true, pageSize: pageSize) } }
                         if bucket.items.isEmpty && !(bucket.phase == .loading && target == .search) { PhaseMessage(phase: bucket.phase) { model.loadCatalog(target, reset: true, pageSize: pageSize) } }
                         if bucket.phase == .loading { ProgressView(bucket.items.isEmpty ? "Loading titles…" : "Refreshing…").font(Brand.metadata).frame(maxWidth: .infinity) }
-                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 16), count: columns), alignment: .leading, spacing: 24) {
-                            ForEach(Array(bucket.items.enumerated()), id: \.element.id) { index, item in
-                                MediaCard(model: model, item: item, style: .poster, width: cardWidth)
-                                    .onAppear { if index >= bucket.items.count - columns * 2 && bucket.hasMore && bucket.moreError == nil { model.loadCatalog(target, reset: false, pageSize: pageSize) } }
+                        ForEach(AudiobookGrouping.sections(bucket.items.filter { item in narrator.map { model.audiobookNarrators(item).contains($0) } ?? true }, by: grouping, folders: folderNames, collections: collectionNames)) { section in
+                            if grouping != .title { Text(section.name).font(Brand.section) }
+                            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 16), count: columns), alignment: .leading, spacing: 24) {
+                                ForEach(section.items) { item in
+                                    MediaCard(model: model, item: item, style: .poster, width: cardWidth, context: grouping == .title ? "catalog" : section.name)
+                                        .onAppear {
+                                            if target != .audiobooks, bucket.items.suffix(columns * 2).contains(where: { $0.id == item.id }),
+                                               bucket.hasMore && bucket.moreError == nil {
+                                                model.loadCatalog(target, reset: false, pageSize: pageSize)
+                                            }
+                                        }
+                                }
                             }
                         }
                         if bucket.loadingMore { ProgressView("Loading more…").frame(maxWidth: .infinity).padding() }
                         if let error = bucket.moreError { HStack { Text(error).foregroundColor(Brand.muted); Button("Retry") { model.loadCatalog(target, reset: false, pageSize: pageSize) }.buttonStyle(ActionStyle()) } }
                     }
-                }.padding(margin).background(ScrollBookmark(model: model, key: String(describing: target) + (options.discover ? "|discover" : "")))
+                }.padding(margin).background(ScrollBookmark(model: model, key: String(describing: target) + (target == .audiobooks ? "|\(grouping.rawValue)|\(model.audiobookSort.rawValue)" : options.discover ? "|discover" : "")))
             }
-            .id("\(target)|\(options.discover)|\(options.genre ?? "")|\(options.sort)")
+            .id("\(target)|\(options.discover)|\(options.genre ?? "")|\(options.sort)|\(grouping)|\(target == .audiobooks ? model.audiobookSort.rawValue : "")")
+            .task(id: AudiobookGrouping.requestKey(grouping, ids: bucket.items.map(\.id))) {
+                guard target == .audiobooks, let owner = model.api.context else { return }
+                if grouping == .folder {
+                    for id in Set(bucket.items.compactMap(\.audiobookParentID)).subtracting(folderNames.keys) {
+                        guard let folder = try? await model.api.details(id, owner: owner), model.api.owns(owner), !Task.isCancelled else { continue }
+                        folderNames[id] = folder.name
+                    }
+                } else if grouping == .collection, let memberships = try? await model.api.audiobookCollections(owner: owner),
+                          model.api.owns(owner), !Task.isCancelled {
+                    collectionNames = memberships
+                }
+            }
             .task(id: target) {
                 pageSize = max(12, min(60, columns * max(3, Int(geometry.size.height / (cardWidth * 1.7)) * 2)))
                 if bucket.phase == .idle { model.loadCatalog(target, reset: true, pageSize: pageSize) }
             }
         }
     }
+    private var audiobookFilters: some View {
+        HStack(spacing: 10) {
+            if !narrators.isEmpty {
+                Menu {
+                    Button("All Narrators") { narrator = nil }
+                    ForEach(narrators, id: \.self) { name in Button(name) { narrator = name } }
+                } label: { MenuLabel(title: narrator ?? "Narrator", symbol: "person") }
+                    .menuStyle(.borderlessButton).padding(.horizontal, 12).frame(height: 40).modifier(FloatingSurface())
+            }
+            Menu {
+                ForEach(AudiobookGrouping.allCases) { option in
+                    Button { model.setAudiobookGrouping(option) } label: {
+                        if grouping == option { Label(option.rawValue, systemImage: "checkmark") }
+                        else { Text(option.rawValue) }
+                    }
+                }
+            } label: { MenuLabel(title: "Group by " + grouping.rawValue, symbol: "line.3.horizontal.decrease") }
+                .menuStyle(.borderlessButton).padding(.horizontal, 12).frame(height: 40).modifier(FloatingSurface())
+            Menu {
+                ForEach(CatalogSort.allCases, id: \.self) { option in
+                    Button { model.setAudiobookSort(option) } label: {
+                        if model.audiobookSort == option { Label(option.rawValue, systemImage: "checkmark") }
+                        else { Text(option.rawValue) }
+                    }
+                }
+            } label: { MenuLabel(title: model.audiobookSort.rawValue, symbol: "arrow.up.arrow.down") }
+                .menuStyle(.borderlessButton).padding(.horizontal, 12).frame(height: 40).modifier(FloatingSurface())
+        }.fixedSize()
+    }
+
 }
 
 private struct SearchView: View {

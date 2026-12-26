@@ -12,6 +12,11 @@ final class PlayerHost: ObservableObject {
     @Published var isPlaying = false
     @Published var mediaOpened = false
     @Published var firstFrame = false
+    @Published private(set) var audioStarted = false
+    @Published private(set) var embeddedChapters: [MediaChapter] = []
+    private var didReadAudioChapters = false
+    var embeddedAudiobookDescription: String? { view.audiobookDescription }
+    var playbackStarted: Bool { view.audioOnly ? audioStarted : firstFrame }
     @Published var isPaused = false
     @Published var isBuffering = false
     @Published var endedNormally = false
@@ -69,10 +74,10 @@ final class PlayerHost: ObservableObject {
         try Task.checkCancellation(); try owner.check()
         try delivery.activate(attempt, owner: owner)
         view.configureGatewayMedia(descriptor.demuxer)
-        loadNative(url, start: start)
+        loadNative(url, start: start, audioOnly: choice.item.isAudiobook)
         if !error.isEmpty { delivery.stop(); throw GatewayError.transport }
 #else
-        loadNative(choice.url, start: start)
+        loadNative(choice.url, start: start, audioOnly: choice.item.isAudiobook)
 #endif
     }
     func cancelMediaPreparation() {
@@ -89,7 +94,12 @@ final class PlayerHost: ObservableObject {
         loadNative(url, start: start)
 #endif
     }
-    private func loadNative(_ url: URL, start: Double) {
+    private func loadNative(_ url: URL, start: Double, audioOnly: Bool = false) {
+        let changedMode = view.audioOnly != audioOnly
+        view.audioOnly = audioOnly
+        audioStarted = false
+        embeddedChapters = []
+        didReadAudioChapters = false
 #if PAKFLIX_SECURE_MEDIA_GATEWAY
         terminalHandled = false
 #endif
@@ -98,6 +108,7 @@ final class PlayerHost: ObservableObject {
         pendingURL = url
         pendingStart = start
         view.loadURL(url.absoluteString, startSeconds: start, audioOutput: audioMode)
+        if changedMode { setSpeed(1) }
         refresh()
     }
 
@@ -153,7 +164,9 @@ final class PlayerHost: ObservableObject {
             if duration != 0 { duration = 0 }
             if isPlaying != false { isPlaying = false }
             if mediaOpened != false { mediaOpened = false }
-            if firstFrame != false { firstFrame = false }
+            if firstFrame { firstFrame = false }
+            if audioStarted { audioStarted = false }
+            if !embeddedChapters.isEmpty { embeddedChapters = [] }
             if isPaused != false { isPaused = false }
             if isBuffering != false { isBuffering = false }
             if endedNormally != false { endedNormally = false }
@@ -183,6 +196,13 @@ final class PlayerHost: ObservableObject {
         if isPlaying != view.playing { isPlaying = view.playing }
         if mediaOpened != view.mediaOpened { mediaOpened = view.mediaOpened }
         if firstFrame != view.firstFrame { firstFrame = view.firstFrame }
+        if view.audioOnly {
+            if audioStarted != view.audioStarted { audioStarted = view.audioStarted }
+            if audioStarted && !didReadAudioChapters {
+                didReadAudioChapters = true
+                embeddedChapters = AudiobookChapters.embedded(view.chapters)
+            }
+        }
         if isPaused != view.paused { isPaused = view.paused }
         if isBuffering != view.buffering { isBuffering = view.buffering }
         if endedNormally != view.endedNormally { endedNormally = view.endedNormally }
@@ -203,11 +223,11 @@ final class PlayerHost: ObservableObject {
 #if PAKFLIX_SECURE_MEDIA_GATEWAY
         if !terminalHandled && (endedNormally || !error.isEmpty) { terminalHandled = true; delivery.stop() }
 #endif
-        let decision = transport.decision(requested: playbackRequested, opened: mediaOpened, frame: firstFrame,
+        let decision = transport.decision(requested: playbackRequested, opened: mediaOpened, frame: playbackStarted,
             paused: isPaused, idle: view.idle, ended: endedNormally, failed: !error.isEmpty,
             seeking: view.seeking, buffering: isBuffering, position: position, now: ProcessInfo.processInfo.systemUptime)
         if transportState != decision.reason { transportState = decision.reason }
-        power.update(playing: decision.hold, reason: decision.reason)
+        power.update(playing: decision.hold && !view.audioOnly, reason: view.audioOnly ? "Audio only" : decision.reason)
         if powerTransitionReason != power.transitionReason { powerTransitionReason = power.transitionReason }
         if sleepPrevention != power.error ?? (power.isHoldingAssertion ? "Active" : "Inactive") { sleepPrevention = power.error ?? (power.isHoldingAssertion ? "Active" : "Inactive") }
     }

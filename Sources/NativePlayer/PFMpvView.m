@@ -23,6 +23,7 @@ static void *getGLProc(void *context, const char *name) {
     BOOL _playing;
     BOOL _mediaOpened;
     BOOL _firstFrame;
+    BOOL _audioStarted;
     BOOL _buffering;
     BOOL _endedNormally;
     NSString *_lastError;
@@ -63,6 +64,7 @@ static void *getGLProc(void *context, const char *name) {
 - (BOOL)playing { return _playing; }
 - (BOOL)mediaOpened { return _mediaOpened; }
 - (BOOL)firstFrame { return _firstFrame; }
+- (BOOL)audioStarted { return _audioStarted; }
 - (BOOL)buffering { return _buffering; }
 - (BOOL)endedNormally { return _endedNormally; }
 - (NSString *)subtitleError { return _subtitleError ?: @""; }
@@ -159,6 +161,8 @@ static void renderUpdate(void *context) {
         if (event->event_id == MPV_EVENT_FILE_LOADED && _pendingStart > 0) {
             [self seekTo:_pendingStart]; _pendingStart = 0;
         }
+        if (event->event_id == MPV_EVENT_PLAYBACK_RESTART && _mediaOpened
+            && self.activeAudioOutput.length && !self.seeking) _audioStarted = YES;
         if (event->event_id == MPV_EVENT_START_FILE) {
             _buffering = YES; _endedNormally = NO;
         } else if (event->event_id == MPV_EVENT_FILE_LOADED || event->event_id == MPV_EVENT_PLAYBACK_RESTART) {
@@ -195,6 +199,26 @@ static void renderUpdate(void *context) {
     if (!_mpv) return 0;
     double value = 0;
     return mpv_get_property(_mpv, name, MPV_FORMAT_DOUBLE, &value) >= 0 ? value : 0;
+}
+
+- (NSArray<NSDictionary<NSString *, id> *> *)chapters {
+    NSInteger count = MIN(2000, (NSInteger)[self number:"chapter-list/count"]);
+    NSMutableArray *result = [NSMutableArray arrayWithCapacity:MAX(0, count)];
+    for (NSInteger i = 0; i < count; i++) {
+        NSString *prefix = [NSString stringWithFormat:@"chapter-list/%ld", (long)i];
+        double time = [self number:[prefix stringByAppendingString:@"/time"].UTF8String];
+        NSString *title = [self property:[prefix stringByAppendingString:@"/title"].UTF8String];
+        [result addObject:@{@"time": @(time), @"title": title}];
+    }
+    return result;
+}
+
+- (NSString *)audiobookDescription {
+    for (NSString *key in @[@"description", @"synopsis", @"comment"]) {
+        NSString *value = [self property:[@"metadata/by-key/" stringByAppendingString:key].UTF8String];
+        if (value.length) return [value substringToIndex:MIN(value.length, 12000)];
+    }
+    return nil;
 }
 
 - (double)positionSeconds { return [self number:"time-pos"]; }
@@ -260,6 +284,10 @@ static void renderUpdate(void *context) {
     if (_secureFormat && mpv_set_property_string(_mpv, "pause", "no") < 0) {
         _lastError = @"Playback state could not be reset"; [self notifyState]; return;
     }
+    if (mpv_set_property_string(_mpv, "vid", self.audioOnly ? "no" : "auto") < 0) {
+        _lastError = @"Media track selection could not be set"; [self notifyState]; return;
+    }
+    _audioStarted = NO;
     _loadedURL = [url copy]; _pendingStart = seconds; _lastError = @""; _subtitleError = @"";
     _playing = NO; _mediaOpened = NO; _firstFrame = NO; _buffering = YES; _endedNormally = NO; [self notifyState];
     const char *args[] = {"loadfile", url.UTF8String, "replace", NULL};
@@ -358,7 +386,7 @@ static void renderUpdate(void *context) {
 }
 - (void)stopPlayback {
     if (_mpv) { const char *args[] = {"stop", NULL}; mpv_command(_mpv, args); }
-    _loadedURL = nil; _playing = NO; _mediaOpened = NO; _firstFrame = NO; _endedNormally = NO; [self notifyState];
+    _loadedURL = nil; _playing = NO; _mediaOpened = NO; _firstFrame = NO; _audioStarted = NO; _endedNormally = NO; [self notifyState];
 }
 
 - (void)stopAndDestroy {

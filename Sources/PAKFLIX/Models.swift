@@ -104,6 +104,9 @@ struct MediaItem: Identifiable, Hashable {
     let name: String
     let kind: String
     let overview: String
+    let artists: [String]
+    let audiobookASIN: String?
+    let audiobookParentID: String?
     let year: Int?
     let rating: String
     let runtimeTicks: Int64
@@ -144,6 +147,10 @@ struct MediaItem: Identifiable, Hashable {
         name = json["Name"] as? String ?? "Untitled"
         kind = json["Type"] as? String ?? "Movie"
         overview = json["Overview"] as? String ?? ""
+        artists = json["Artists"] as? [String] ?? []
+        let providerIDs = json["ProviderIds"] as? [String: String] ?? [:]
+        audiobookASIN = providerIDs.first { ["asin", "audible", "audnexus"].contains($0.key.lowercased()) }?.value
+        audiobookParentID = json["ParentId"] as? String
         year = json["ProductionYear"] as? Int
         rating = json["OfficialRating"] as? String ?? ""
         runtimeTicks = (json["RunTimeTicks"] as? NSNumber)?.int64Value ?? 0
@@ -191,7 +198,8 @@ struct MediaItem: Identifiable, Hashable {
         return nil
     }
 
-    var isPlayable: Bool { kind == "Movie" || kind == "Episode" || kind == "Video" }
+    var isAudiobook: Bool { kind == "AudioBook" }
+    var isPlayable: Bool { isAudiobook || kind == "Movie" || kind == "Episode" || kind == "Video" }
     var runtimeMinutes: Int { Int(runtimeTicks / 600_000_000) }
     var cacheJSON: [String: Any] {
         var json: [String: Any] = [
@@ -207,6 +215,9 @@ struct MediaItem: Identifiable, Hashable {
             "ExternalUrls": externalLinks.map { ["Name": $0.name, "Url": $0.url.absoluteString] }
 
         ]
+        if !artists.isEmpty { json["Artists"] = artists }
+        if let audiobookASIN { json["ProviderIds"] = ["ASIN": audiobookASIN] }
+        if let audiobookParentID { json["ParentId"] = audiobookParentID }
         for (key, value) in inheritedArtwork { json[key] = value }
         if let thumbTag { var tags = json["ImageTags"] as! [String:String]; tags["Thumb"] = thumbTag; json["ImageTags"] = tags }
         if let criticRating { json["CriticRating"] = criticRating }

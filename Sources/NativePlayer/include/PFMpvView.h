@@ -8,6 +8,10 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, readonly) BOOL playing;
 @property (nonatomic, readonly) BOOL mediaOpened;
 @property (nonatomic, readonly) BOOL firstFrame;
+@property (nonatomic, readonly) BOOL audioStarted;
+@property (nonatomic, readonly, copy, nullable) NSString *audiobookDescription;
+@property (nonatomic, readonly, copy) NSArray<NSDictionary<NSString *, id> *> *chapters;
+@property (nonatomic) BOOL audioOnly;
 @property (nonatomic, readonly) BOOL paused;
 @property (nonatomic, readonly) BOOL buffering;
 @property (nonatomic, readonly) BOOL seeking;

@@ -16,7 +16,7 @@ BOOL PFConfigureSecureMedia(void *handle) {
         {"load-unsafe-playlists","no"},{"prefetch-playlist","no"},{"demuxer","lavf"},
         {"demuxer-lavf-allow-mimetype","no"},{"http-header-fields",""},{"referrer",""},{"user-agent","PAKFLIX Gateway Test"},
         {"stream-lavf-o","protocol_whitelist=%15%http,tcp,crypto,http_proxy="},
-        {"demuxer-lavf-o","protocol_whitelist=%15%http,tcp,crypto,http_proxy=,format_whitelist=%42%hls,mov,matroska,mpegts,aac,webvtt,ass,srt,enable_drefs=0,use_absolute_path=0"}
+        {"demuxer-lavf-o","protocol_whitelist=%15%http,tcp,crypto,http_proxy=,format_whitelist=%46%hls,mov,matroska,mpegts,aac,webvtt,ass,srt,mp3,enable_drefs=0,use_absolute_path=0"}
     };
     for (unsigned i=0;i<sizeof(options)/sizeof(options[0]);i++)
         if (mpv_set_option_string(h,options[i][0],options[i][1]) < 0) return NO;
@@ -24,10 +24,10 @@ BOOL PFConfigureSecureMedia(void *handle) {
 }
 BOOL PFResetSecureMedia(void *handle, NSString *demuxer) {
     mpv_handle *h = handle;
-    if (![@[@"mov",@"matroska",@"mpegts",@"hls"] containsObject:demuxer]) return NO;
+    if (![@[@"mov",@"matroska",@"mpegts",@"hls",@"mp3"] containsObject:demuxer]) return NO;
     const char *clear[][2] = {{"http-header-fields",""},{"referrer",""},{"cookies","no"},
         {"stream-lavf-o","protocol_whitelist=%15%http,tcp,crypto,http_proxy="},
-        {"demuxer-lavf-o","protocol_whitelist=%15%http,tcp,crypto,http_proxy=,format_whitelist=%42%hls,mov,matroska,mpegts,aac,webvtt,ass,srt,enable_drefs=0,use_absolute_path=0"}};
+        {"demuxer-lavf-o","protocol_whitelist=%15%http,tcp,crypto,http_proxy=,format_whitelist=%46%hls,mov,matroska,mpegts,aac,webvtt,ass,srt,mp3,enable_drefs=0,use_absolute_path=0"}};
     for (unsigned i=0;i<sizeof(clear)/sizeof(clear[0]);i++)
         if (mpv_set_property_string(h,clear[i][0],clear[i][1]) < 0) return NO;
     // HLS needs nested I/O; every manifest reference is first rewritten by the

@@ -195,7 +195,7 @@ final class JellyfinAPI {
             URLQueryItem(name: "StartIndex", value: String(start)),
             URLQueryItem(name: "Limit", value: String(limit)),
             URLQueryItem(name: "EnableTotalRecordCount", value: "true"),
-            URLQueryItem(name: "Fields", value: "Overview,Genres,Tags,People,Chapters,Studios,Taglines,DateCreated,DateLastMediaAdded")
+            URLQueryItem(name: "Fields", value: "Overview,Genres,Tags,People,Chapters,Studios,Taglines,DateCreated,DateLastMediaAdded" + (kind.contains("AudioBook") ? ",ParentId,ProviderIds" : ""))
         ]
         if let parentID { parts.queryItems?.append(URLQueryItem(name: "ParentId", value: parentID)) }
         if let genre { parts.queryItems?.append(URLQueryItem(name: "Genres", value: genre)) }
@@ -318,6 +318,29 @@ final class JellyfinAPI {
     func resume() async throws -> [MediaItem] {
         try await items("/Users/\(userID)/Items/Resume?IncludeItemTypes=Movie,Episode&Limit=20&Fields=Overview,MediaSources,MediaStreams,Genres")
     }
+    func audiobookCollections(owner: SessionContext) async throws -> [String: [String]] {
+        var memberships: [String: [String]] = [:]
+        var start = 0
+        while true {
+            let collections = try await catalog(kind: "BoxSet", start: start, limit: 50, owner: owner)
+            for collection in collections.items {
+                var childStart = 0
+                while true {
+                    let books = try await catalog(kind: "AudioBook", start: childStart, limit: 100,
+                                                  parentID: collection.id, owner: owner)
+                    for book in books.items { memberships[book.id, default: []].append(collection.name) }
+                    childStart += books.returned
+                    if books.returned == 0 || childStart >= books.total { break }
+                }
+            }
+            start += collections.returned
+            if collections.returned == 0 || start >= collections.total { return memberships }
+        }
+    }
+
+    func audiobookResume(owner: SessionContext) async throws -> [MediaItem] {
+        try await items("/Users/\(userID)/Items/Resume?IncludeItemTypes=AudioBook&Limit=12&Fields=Overview,People", owner: owner)
+    }
     func resumePage(start: Int, limit: Int, owner: SessionContext? = nil) async throws -> PagedItems {
         try await page("/Users/\(userID)/Items/Resume?IncludeItemTypes=Movie,Episode&StartIndex=\(start)&Limit=\(limit)&Fields=Overview,Genres&EnableTotalRecordCount=true",
                        cacheKey: "home-resume|\(start)|\(limit)", owner: owner)
@@ -404,12 +427,17 @@ final class JellyfinAPI {
     func playback(for item: MediaItem, maxBitrate: Int? = nil, audioIndex: Int? = nil, subtitleIndex: Int? = nil, timeout: TimeInterval = 60, owner: SessionContext? = nil) async throws -> PlaybackChoice {
         guard let owner = owner ?? context, owns(owner) else { throw APIError.notSignedIn }
         let sourceID = item.sources.first?.id
+        let audio = item.isAudiobook
         let profile: [String: Any] = [
             "Name": "PAKFLIX Mac mpv",
             "MaxStreamingBitrate": maxBitrate ?? 120_000_000,
-            "DirectPlayProfiles": [["Type": "Video", "Container": "mkv,mp4,m4v,mov,avi,webm,ts,mpegts,flv,mpg,mpeg,wmv"]],
-            "TranscodingProfiles": [["Type": "Video", "Container": "ts", "Protocol": "hls", "VideoCodec": "h264", "AudioCodec": "aac", "MaxAudioChannels": "6"]],
-            "SubtitleProfiles": [["Format": "srt", "Method": "External"], ["Format": "vtt", "Method": "External"], ["Format": "ass", "Method": "Embed"], ["Format": "pgssub", "Method": "Embed", "Container": "mkv"], ["Format": "dvdsub", "Method": "Embed", "Container": "mkv"]]
+            "DirectPlayProfiles": audio
+                ? [["Type": "Audio", "Container": "mp4,m4a,m4b,mov,mp3"]]
+                : [["Type": "Video", "Container": "mkv,mp4,m4v,mov,avi,webm,ts,mpegts,flv,mpg,mpeg,wmv"]],
+            "TranscodingProfiles": audio
+                ? [["Type": "Audio", "Container": "ts", "Protocol": "hls", "AudioCodec": "aac", "Context": "Streaming"]]
+                : [["Type": "Video", "Container": "ts", "Protocol": "hls", "VideoCodec": "h264", "AudioCodec": "aac", "MaxAudioChannels": "6"]],
+            "SubtitleProfiles": audio ? [] : [["Format": "srt", "Method": "External"], ["Format": "vtt", "Method": "External"], ["Format": "ass", "Method": "Embed"], ["Format": "pgssub", "Method": "Embed", "Container": "mkv"], ["Format": "dvdsub", "Method": "Embed", "Container": "mkv"]]
         ]
         var body: [String: Any] = ["UserId": userID, "DeviceProfile": profile,
                                    "EnableDirectPlay": true, "EnableDirectStream": true,
@@ -431,7 +459,8 @@ final class JellyfinAPI {
             guard let transcode = source.transcodingURL else { throw APIError.noPlayableSource }
             path = transcode; method = "Transcode"
         } else if source.supportsDirectPlay {
-            path = "/Videos/\(item.id)/stream?static=true&MediaSourceId=\(encode(source.id))"; method = "Direct Play"
+            let endpoint = audio ? "Audio" : "Videos"
+            path = "/\(endpoint)/\(item.id)/stream?static=true&MediaSourceId=\(encode(source.id))"; method = "Direct Play"
         } else if let direct = source.directStreamURL {
             path = direct; method = "Direct Stream"
         } else if let transcode = source.transcodingURL {

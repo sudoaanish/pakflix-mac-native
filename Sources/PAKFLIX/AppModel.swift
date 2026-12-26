@@ -8,6 +8,7 @@ enum Screen: Hashable {
     case genre(String, String)
     case originalsGenre(String)
     case extrasGrid(ExtrasGrid)
+    case audiobooks
 }
 
 @MainActor
@@ -29,6 +30,22 @@ final class AppModel: ObservableObject {
     @Published var detailPhase: LoadPhase = .idle
     @Published var catalogs: [Screen: CatalogBucket] = [:]
     @Published var libraries: [LibraryView] = []
+    var audiobookLibraries: [LibraryView] { libraries.filter(\.isAudiobookLibrary) }
+    @Published var continueListening: [MediaItem] = []
+    @Published var latestAudiobooks: [MediaItem] = []
+    @Published var audiobookChapters: [String: [MediaChapter]] = [:]
+    @Published var audiobookMetadata: [String: AudiobookMetadata] = [:]
+    @Published var audiobookDescriptions: [String: String] = [:]
+    var navigationTabs: [(screen: Screen, name: String)] {
+        var tabs: [(screen: Screen, name: String)] = [(.home, "Home"), (.originals, "Originals"), (.movies, "Movies"), (.shows, "TV Shows")]
+        if !audiobookLibraries.isEmpty { tabs.append((.audiobooks, "Audiobooks")) }
+        return tabs
+    }
+
+    func isSelectedTab(_ tab: Screen) -> Bool {
+        if case .audiobooks = tab, case .audiobooks = navigationSection { return true }
+        return navigationSection == tab
+    }
     @Published var librariesPhase: LoadPhase = .idle
     @Published var genres: [Screen: [String]] = [:]
     @Published var resume: [MediaItem] = []
@@ -129,7 +146,7 @@ final class AppModel: ObservableObject {
         switch destination {
         case .genre(let kind, _): return kind == "Movie" ? .movies : .shows
         case .originalsGenre: return .originals
-        case .home, .originals, .movies, .shows: return destination
+        case .home, .originals, .movies, .shows, .audiobooks: return destination
         default: return .home
         }
     }
@@ -154,6 +171,9 @@ final class AppModel: ObservableObject {
 
     let api: JellyfinAPI
     let player: PlayerHost
+    @Published var audiobookRevision = 0
+    var audiobookState = AudiobookSessionState()
+    var audiobookReportTail: Task<String?, Never>?
     private var scrobbleTask: Task<Void, Never>?
     private var searchTask: Task<Void, Never>?
     private(set) var playbackTask: Task<Void, Never>?
@@ -289,7 +309,7 @@ final class AppModel: ObservableObject {
         homePhase = .idle; librariesPhase = .idle; detailPhase = .idle; seasonPhase = .idle; extrasPhase = .idle
         refreshStatus = ""; homeRowTotals = [:]; homeRowNext = [:]; homeRowLoading = []; homeRowErrors = [:]
         navigation = []; scrollBookmarks = [:]; focusBookmarks = [:]; catalogOptions = [:]; catalogPageSizes = [:]
-        catalogs = [:]; resume = []; nextUp = []; latestMovies = []; latestShows = []
+        catalogs = [:]; resume = []; continueListening = []; latestAudiobooks = []; audiobookChapters = [:]; audiobookMetadata = [:]; audiobookDescriptions = [:]; nextUp = []; latestMovies = []; latestShows = []
         collections = []; heroItems = []; libraries = []; genres = [:]; favorites = [:]; played = [:]
         selectedItem = nil; selectedSeasonDetails = nil; selectedSeasonID = nil; seasons = []; episodes = []
         specialFeatures = []; showExtras = []; showExtrasPhase = .idle
@@ -334,6 +354,8 @@ final class AppModel: ObservableObject {
             guard api.owns(owner), !Task.isCancelled else { return }
             libraries = result; librariesPhase = result.isEmpty ? .empty : .loaded
             await refreshHome()
+            await refreshContinueListening()
+            await refreshLatestAudiobooks()
             guard api.owns(owner) else { return }; await loadGenres(for: .movies)
             guard api.owns(owner) else { return }; await loadGenres(for: .shows)
         } catch { if api.owns(owner), !Task.isCancelled { librariesPhase = .failed(error.localizedDescription) } }
@@ -492,10 +514,58 @@ final class AppModel: ObservableObject {
         if target == .home { scheduleHomeRefresh() }
     }
 
+    func rememberAudiobookEdition(_ edition: AudiobookMetadata, itemID: String) {
+        guard let owner = api.context, let namespace = api.cacheNamespace, api.owns(owner) else { return }
+        audiobookMetadata[itemID] = edition
+        guard let data = try? JSONEncoder().encode(edition) else { return }
+        AppEnvironment.current.preferences.set(data, forKey: "audiobookEdition|\(namespace)|\(itemID)")
+    }
+
+    func resetAudiobookEdition(itemID: String) {
+        guard let namespace = api.cacheNamespace else { return }
+        audiobookMetadata.removeValue(forKey: itemID)
+        AppEnvironment.current.preferences.removeObject(forKey: "audiobookEdition|\(namespace)|\(itemID)")
+        AppEnvironment.current.preferences.removeObject(forKey: "audiobookCover|\(namespace)|\(itemID)")
+    }
+
+    func selectAudiobookCover(_ enabled: Bool, itemID: String) {
+        guard let namespace = api.cacheNamespace else { return }
+        AppEnvironment.current.preferences.set(enabled, forKey: "audiobookCover|\(namespace)|\(itemID)")
+        audiobookRevision += 1
+    }
+
+    func audiobookCover(_ item: MediaItem) -> URL? {
+        guard item.isAudiobook, let namespace = api.cacheNamespace,
+              AppEnvironment.current.preferences.bool(forKey: "audiobookCover|\(namespace)|\(item.id)") else { return nil }
+        return AudiobookMetadata.approvedCover(audiobookMetadata[item.id]?.image)
+    }
+
+    func restoreAudiobookEdition(itemID: String) {
+        guard audiobookMetadata[itemID] == nil, let namespace = api.cacheNamespace,
+              let data = AppEnvironment.current.preferences.data(forKey: "audiobookEdition|\(namespace)|\(itemID)") else { return }
+        audiobookMetadata[itemID] = try? JSONDecoder().decode(AudiobookMetadata.self, from: data)
+    }
+
+    private func refreshLatestAudiobooks() async {
+        guard let owner = api.context, api.owns(owner), !audiobookLibraries.isEmpty else { return }
+        let books = try? await api.catalog(kind: "AudioBook", start: 0, limit: 16, owner: owner)
+        guard let books, api.owns(owner), !Task.isCancelled else { return }
+        latestAudiobooks = uniqueItems(books.items.filter(\.isAudiobook), includeAudiobooks: true)
+    }
+
+    func refreshContinueListening() async {
+        guard let owner = api.context, api.owns(owner), !audiobookLibraries.isEmpty else { return }
+        guard let items = try? await api.audiobookResume(owner: owner),
+              api.owns(owner), !Task.isCancelled else { return }
+        continueListening = uniqueItems(items.filter { $0.isAudiobook && $0.resumeTicks > 0 && !$0.isPlayed },
+                                        includeAudiobooks: true)
+    }
+
     func refreshContent() {
         staleDestinations.formUnion(catalogs.keys)
         if screen != .home { refreshVisible(); staleDestinations.remove(screen) }
         scheduleHomeRefresh()
+        Task { await refreshContinueListening(); await refreshLatestAudiobooks() }
     }
     func refreshVisible() {
         if screen == .home { scheduleHomeRefresh() }
@@ -530,15 +600,18 @@ final class AppModel: ObservableObject {
                     // Re-fetch the previously loaded range in server order, keeping cached UI visible.
                     var items = page.items
                     var returned = page.returned
-                    let wanted = min(updated.nextIndex, page.total)
-                    while returned < wanted && returned < page.total && page.returned > 0 {
+                    let wanted = target == .audiobooks ? page.total : min(updated.nextIndex, page.total)
+                    while returned < wanted {
                         let more = try await fetchCatalog(target, start: returned, limit: size, owner: owner)
                         try Task.checkCancellation()
                         guard api.owns(owner), catalogGenerations[target] == requestID else { return }
-                        if more.returned == 0 { break }
+                        if more.returned == 0 {
+                            if target == .audiobooks && returned < more.total { throw APIError.malformedResponse }
+                            break
+                        }
                         returned += more.returned; items += more.items
                     }
-                    updated.append(PagedItems(items: uniqueItems(items), total: page.total, returned: returned), reset: true)
+                    updated.append(PagedItems(items: uniqueItems(items, includeAudiobooks: true), total: page.total, returned: returned), reset: true)
                 } else { updated.append(page, reset: false) }
                 catalogs[target] = updated
                 if reset { await loadGenres(for: target) }
@@ -556,11 +629,12 @@ final class AppModel: ObservableObject {
         let movieLibrary = libraries.first { $0.kind.lowercased() == "movies" }?.id
         let showLibrary = libraries.first { $0.kind.lowercased() == "tvshows" }?.id
         switch target {
+        case .audiobooks: return api.catalogCacheKey(kind: "AudioBook", start: start, limit: limit, sort: audiobookSort.field, sortOrder: audiobookSort.direction)
         case .movies: return api.catalogCacheKey(kind: "Movie", start: start, limit: limit, parentID: movieLibrary, genre: catalogOptions[target]?.genre, sort: (catalogOptions[target]?.sort ?? .recent).field, sortOrder: (catalogOptions[target]?.sort ?? .recent).direction)
         case .shows: return api.catalogCacheKey(kind: "Series", start: start, limit: limit, parentID: showLibrary, genre: catalogOptions[target]?.genre, sort: (catalogOptions[target]?.sort ?? .recent).field, sortOrder: (catalogOptions[target]?.sort ?? .recent).direction)
         case .originals: return api.catalogCacheKey(kind: "Movie,Series", start: start, limit: limit, tag: "pakistan")
         case .originalsGenre(let name): return api.catalogCacheKey(kind: "Movie,Series", start: start, limit: limit, genre: name, tag: "pakistan", sort: "SortName")
-        case .search: return api.catalogCacheKey(kind: "Movie,Series,Episode", start: start, limit: limit, search: searchTerm, sort: "SortName")
+        case .search: return api.catalogCacheKey(kind: "Movie,Series,Episode,AudioBook", start: start, limit: limit, search: searchTerm, sort: "SortName")
         case .genre(let kind, let name): return api.catalogCacheKey(kind: kind, start: start, limit: limit, parentID: kind == "Movie" ? movieLibrary : showLibrary, genre: name, sort: "SortName")
         default: return nil
         }
@@ -570,11 +644,12 @@ final class AppModel: ObservableObject {
         let movieLibrary = libraries.first { $0.kind.lowercased() == "movies" }?.id
         let showLibrary = libraries.first { $0.kind.lowercased() == "tvshows" }?.id
         switch target {
+        case .audiobooks: return try await api.catalog(kind: "AudioBook", start: start, limit: limit, sort: audiobookSort.field, sortOrder: audiobookSort.direction, owner: owner)
         case .movies: return try await api.catalog(kind: "Movie", start: start, limit: limit, parentID: movieLibrary, genre: catalogOptions[target]?.genre, sort: (catalogOptions[target]?.sort ?? .recent).field, sortOrder: (catalogOptions[target]?.sort ?? .recent).direction, owner: owner)
         case .shows: return try await api.catalog(kind: "Series", start: start, limit: limit, parentID: showLibrary, genre: catalogOptions[target]?.genre, sort: (catalogOptions[target]?.sort ?? .recent).field, sortOrder: (catalogOptions[target]?.sort ?? .recent).direction, owner: owner)
         case .originals: return try await api.catalog(kind: "Movie,Series", start: start, limit: limit, tag: "pakistan", owner: owner)
         case .originalsGenre(let name): return try await api.catalog(kind: "Movie,Series", start: start, limit: limit, genre: name, tag: "pakistan", sort: "SortName", owner: owner)
-        case .search: return try await api.catalog(kind: "Movie,Series,Episode", start: start, limit: limit, search: searchTerm, sort: "SortName", owner: owner)
+        case .search: return try await api.catalog(kind: "Movie,Series,Episode,AudioBook", start: start, limit: limit, search: searchTerm, sort: "SortName", owner: owner)
         case .genre(let kind, let name): return try await api.catalog(kind: kind, start: start, limit: limit, parentID: kind == "Movie" ? movieLibrary : showLibrary, genre: name, sort: "SortName", owner: owner)
         default: throw APIError.malformedResponse
         }
@@ -636,6 +711,7 @@ final class AppModel: ObservableObject {
         detailRevision = UUID()
         let revision = detailRevision
         selectedItem = api.cachedItem(item.id) ?? item
+        if item.isAudiobook { restoreAudiobookEdition(itemID: item.id) }
         if !sameItem {
             seasons = api.cachedPage("detail-seasons|\(item.id)")?.items ?? []
             selectedSeasonID = restoreSeasonID ?? seasons.first?.id
@@ -660,6 +736,7 @@ final class AppModel: ObservableObject {
                 api.cacheItem(full)
                 favorites[full.id] = full.isFavorite
                 played[full.id] = full.isPlayed
+                if full.isAudiobook { restoreAudiobookFileMetadata(full); detailPhase = .loaded; return }
                 if full.kind == "Series" {
                     async let seriesExtras: Void = loadExtras(for: full.id, showWide: true, owner: owner, revision: revision)
                     let result = try await api.seasons(full.id, owner: owner)
@@ -793,7 +870,15 @@ final class AppModel: ObservableObject {
 
     func play(_ item: MediaItem, startSeconds: Double? = nil, asExtra: Bool = false) {
         guard let owner = api.context, api.owns(owner) else { return }
-        guard VideoContentPolicy.permits(item) else { return }
+        guard VideoContentPolicy.permits(item) || item.isAudiobook else { return }
+        if item.isAudiobook { restoreAudiobookEdition(itemID: item.id) }
+        if let active = currentChoice, active.item.isAudiobook, active.item.id == item.id,
+           startSeconds == nil, !player.endedNormally, player.error.isEmpty {
+            reopenAudiobook()
+            return
+        }
+        if currentChoice?.item.isAudiobook == true || (screen == .player && item.isAudiobook) { stopPlayback() }
+        audiobookState = AudiobookSessionState()
         let isExtra = asExtra || item.extraType != nil || (screen == .player && playingExtraID == item.id)
         playingExtraID = isExtra ? item.id : nil
         extraEndReported = false
@@ -841,7 +926,7 @@ final class AppModel: ObservableObject {
                 let infoStarted = Date()
                 let infoDeadline = Date().addingTimeInterval(60)
                 for attempt in 0..<2 {
-                    do { choice = try await api.playback(for: playable, maxBitrate: qualityBitrate, timeout: max(1, infoDeadline.timeIntervalSinceNow), owner: owner); break }
+                    do { choice = try await api.playback(for: playable, maxBitrate: playable.isAudiobook ? nil : qualityBitrate, timeout: max(1, infoDeadline.timeIntervalSinceNow), owner: owner); break }
                     catch {
                         if attempt == 1 || !isTransient(error) || infoDeadline.timeIntervalSinceNow < 3 { throw error }
                         startupDetail = "Server is preparing the title. Retrying…"
@@ -850,7 +935,7 @@ final class AppModel: ObservableObject {
                 }
                 // Negotiate bitmap burn-in before loading the rendition, rather
                 // than changing the preference after its pixels are committed.
-                if let initial = choice, initial.method == "Transcode" {
+                if let initial = choice, !playable.isAudiobook, initial.method == "Transcode" {
                     let preferred = preferredEnglishSubtitle(initial.source.streams) ?? -1
                     if initial.source.defaultSubtitleIndex != preferred {
                         choice = try await api.playback(for: playable, maxBitrate: qualityBitrate, subtitleIndex: preferred, timeout: max(1, infoDeadline.timeIntervalSinceNow), owner: owner)
@@ -861,7 +946,18 @@ final class AppModel: ObservableObject {
                 playbackInfoSeconds = Date().timeIntervalSince(infoStarted)
                 try Task.checkCancellation()
                 guard api.owns(owner), generation == playbackGeneration else { return }
-                let cached = api.cachedItem(choice.item.id) ?? choice.item
+                if playable.isAudiobook {
+                    _ = await audiobookReportTail?.value
+                    guard api.owns(owner), generation == playbackGeneration, !Task.isCancelled else { return }
+                    if let fresh = try? await api.details(playable.id, owner: owner) { playable = fresh }
+                    guard api.owns(owner), generation == playbackGeneration, !Task.isCancelled else { return }
+                }
+                audiobookState.baselineTicks = playable.resumeTicks
+                let start = startSeconds ?? (playable.isAudiobook ? audiobookStart(PlaybackChoice(
+                    item: playable, source: choice.source, url: choice.url, method: choice.method,
+                    audioIndex: choice.audioIndex, playSessionID: choice.playSessionID))
+                    : Double(playable.resumeTicks) / 10_000_000)
+                let cached = playable.isAudiobook ? playable : api.cachedItem(choice.item.id) ?? choice.item
                 currentChoice = PlaybackChoice(item:cached,source:choice.source,url:choice.url,method:choice.method,audioIndex:choice.audioIndex,playSessionID:choice.playSessionID,subtitleIndex:choice.subtitleIndex)
                 presentationTask = Task {
                     do {
@@ -869,7 +965,7 @@ final class AppModel: ObservableObject {
                         guard api.owns(owner), !Task.isCancelled, generation == playbackGeneration, currentChoice?.item.id == full.id else { return }
                         api.cacheItem(full)
                         currentChoice = PlaybackChoice(item:full,source:choice.source,url:choice.url,method:choice.method,audioIndex:choice.audioIndex,playSessionID:choice.playSessionID,subtitleIndex:choice.subtitleIndex)
-                        presentationStatus = "Loaded chapters and preview metadata"
+                        presentationStatus = full.isAudiobook ? "Loaded book metadata" : "Loaded chapters and preview metadata"
                     } catch {
                         if api.owns(owner) && !Task.isCancelled && generation == playbackGeneration { presentationStatus = "Preview metadata: " + error.localizedDescription }
                     }
@@ -890,27 +986,39 @@ final class AppModel: ObservableObject {
                     mediaResponseSeconds = Date().timeIntervalSince(mediaStarted)
                 }
                 guard api.owns(owner), generation == playbackGeneration else { return }
-                startupStage = "Waiting for first frame"
-                try await player.load(choice, owner: owner, start: startSeconds ?? Double(playable.resumeTicks) / 10_000_000)
+                startupStage = playable.isAudiobook ? "Waiting for audio" : "Waiting for first frame"
+                try await player.load(choice, owner: owner, start: start)
                 for attempt in 0..<2 {
                     do { try await waitForPlaybackStart(deadline: mediaDeadline); break }
                     catch {
                         if attempt == 1 || !isTransient(error) || mediaDeadline.timeIntervalSinceNow < 3 { throw error }
                         startupDetail = "The server is fetching media. Retrying…"
-                        try await player.load(choice, owner: owner, start: startSeconds ?? Double(playable.resumeTicks) / 10_000_000)
+                        try await player.load(choice, owner: owner, start: start)
                     }
                 }
                 try Task.checkCancellation()
                 guard api.owns(owner), generation == playbackGeneration else { return }
                 if mediaResponseSeconds == nil { mediaResponseSeconds = Date().timeIntervalSince(mediaStarted) }
                 firstFrameSeconds = Date().timeIntervalSince(mediaStarted)
-                startupStage = "Playing"
+                if playable.isAudiobook, !player.embeddedChapters.isEmpty {
+                    audiobookChapters[playable.id] = player.embeddedChapters
+                }
+                if playable.isAudiobook, let description = player.embeddedAudiobookDescription {
+                    audiobookDescriptions[playable.id] = description
+                }
+                if playable.isAudiobook {
+                    restoreAudiobookSpeed(playable.id)
+                    saveAudiobookFileMetadata(currentChoice ?? choice)
+                    recordAudiobookHistory(playable.id, started: true)
+                }
+                startupStage = playable.isAudiobook ? "Listening" : "Playing"
                 playbackLoading = false; showPreparation = false
-                selectSubtitleStream(preferredEnglishSubtitle(choice.source.streams))
-                let reportError = await api.report("start", choice: choice, ticks: startSeconds.map { Int64($0 * 10_000_000) } ?? playable.resumeTicks, owner: owner)
+                if !playable.isAudiobook { selectSubtitleStream(preferredEnglishSubtitle(choice.source.streams)) }
+                let reportError = await reportPlayback("start", choice: choice, ticks: Int64(start * 10_000_000), owner: owner)
                 guard api.owns(owner), generation == playbackGeneration else { return }
                 lastReportError = reportError; hasReportedPlayback = true
                 startScrobbling(choice)
+                if playable.isAudiobook { return }
                 let result = (try? await api.mediaSegments(playable.id, owner: owner)) ?? []
                 guard api.owns(owner), generation == playbackGeneration else { return }
                 segments = result
@@ -926,7 +1034,7 @@ final class AppModel: ObservableObject {
                     startupDetail = "\(startupStage): \(error.localizedDescription)"
                     errorMessage = startupDetail
                     stopPlayback()
-                    screen = playerPreviousScreen
+                    if screen == .player { screen = playerPreviousScreen }
                 }
             }
             if api.owns(owner), generation == playbackGeneration { playbackLoading = false; showPreparation = false }
@@ -943,8 +1051,7 @@ final class AppModel: ObservableObject {
     private func waitForPlaybackStart(deadline: Date = Date().addingTimeInterval(60)) async throws {
         while deadline.timeIntervalSinceNow > 0 {
             try Task.checkCancellation()
-            if player.mediaOpened && startupStage == "Waiting for first media response" { startupStage = "Waiting for first frame" }
-            if player.firstFrame { return }
+            if player.playbackStarted { return }
             if !player.error.isEmpty { throw NSError(domain: "PAKFLIX", code: 1, userInfo: [NSLocalizedDescriptionKey: player.error]) }
             try await Task.sleep(nanoseconds: 100_000_000)
         }
@@ -999,18 +1106,59 @@ final class AppModel: ObservableObject {
         api.cacheItem(item)
     }
 
+    private func reportPlayback(_ event: String, choice: PlaybackChoice, ticks: Int64,
+                                paused: Bool = false, owner: SessionContext) async -> String? {
+        guard choice.item.isAudiobook else {
+            return await api.report(event, choice: choice, ticks: ticks, paused: paused, owner: owner)
+        }
+        return await enqueueAudiobookReport(event, choice: choice, ticks: ticks, paused: paused, owner: owner).value
+    }
+
+    private func enqueueAudiobookReport(_ event: String, choice: PlaybackChoice, ticks: Int64,
+                                        paused: Bool = false, owner: SessionContext) -> Task<String?, Never> {
+        let previous = audiobookReportTail
+        let api = self.api
+        let task = Task { @MainActor in
+            _ = await previous?.value
+            guard api.owns(owner) else { return nil as String? }
+            return await api.report(event, choice: choice, ticks: ticks, paused: paused, owner: owner)
+        }
+        audiobookReportTail = task
+        return task
+    }
+
     private func startScrobbling(_ choice: PlaybackChoice) {
         guard let owner = api.context, api.owns(owner) else { return }
         let playbackID = playbackGeneration
         scrobbleTask?.cancel()
         scrobbleTask = Task {
+            var lastPosition = player.position
+            var lastSample = ProcessInfo.processInfo.systemUptime
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
                 if Task.isCancelled || !api.owns(owner) || playbackID != playbackGeneration { return }
                 let ticks = Int64(player.position * 10_000_000)
+                if choice.item.isAudiobook {
+                    let now = ProcessInfo.processInfo.systemUptime
+                    let elapsed = now - lastSample
+                    let moved = player.position - lastPosition
+                    if player.isPlaying, !player.isBuffering, moved > 0,
+                       abs(moved - elapsed * player.speed) < 1.25 {
+                        recordAudiobookHistory(choice.item.id, seconds: min(elapsed, moved / player.speed))
+                    }
+                    lastSample = now
+                    lastPosition = player.position
+                    checkpointAudiobook()
+                }
                 if player.endedNormally {
                     let durationTicks = Int64(player.duration * 10_000_000)
-                    let reportError = await api.report("stop", choice: choice, ticks: durationTicks, owner: owner)
+                    if choice.item.isAudiobook {
+                        audiobookState.finished = true
+                        cancelAudiobookTimer()
+                        clearAudiobookCheckpoint(choice)
+                        recordAudiobookHistory(choice.item.id, finished: true)
+                    }
+                    let reportError = await reportPlayback("stop", choice: choice, ticks: durationTicks, owner: owner)
                     guard api.owns(owner), playbackID == playbackGeneration, !Task.isCancelled else { return }
                     lastReportError = reportError
                     hasReportedPlayback = true
@@ -1023,7 +1171,8 @@ final class AppModel: ObservableObject {
                             guard api.owns(owner), playbackID == playbackGeneration, !Task.isCancelled else { return }
                         }
                     }
-                    if repeatOne {
+                    if choice.item.isAudiobook, reportError == nil { await refreshContinueListening() }
+                    if repeatOne && !choice.item.isAudiobook {
                         extraEndReported = false
                         if playingExtraID == choice.item.id { extraWasWatched = true }
                         retireSubtitleAttachment()
@@ -1038,8 +1187,12 @@ final class AppModel: ObservableObject {
                     }
                     return
                 }
-                let reportError = await api.report("progress", choice: choice, ticks: ticks, paused: player.isPaused, owner: owner)
+                let reportError = await reportPlayback("progress", choice: choice, ticks: ticks, paused: player.isPaused, owner: owner)
                 guard api.owns(owner), playbackID == playbackGeneration, !Task.isCancelled else { return }
+                if choice.item.isAudiobook, reportError == nil {
+                    audiobookState.reportedTicks = ticks
+                    checkpointAudiobook()
+                }
                 lastReportError = reportError
                 hasReportedPlayback = true
             }
@@ -1373,6 +1526,9 @@ final class AppModel: ObservableObject {
     }
 
     func stopPlayback(report: Bool = true) {
+        if activeAudiobook != nil { checkpointAudiobook(); cancelAudiobookTimer() }
+        let audiobookFinished = audiobookState.finished
+        audiobookState = AudiobookSessionState()
 #if PAKFLIX_SECURE_MEDIA_GATEWAY
         mediaSwitchID = UUID(); mediaSwitchInFlight = false; mediaSwitchTask?.cancel(); mediaSwitchTask = nil
 #endif
@@ -1384,16 +1540,29 @@ final class AppModel: ObservableObject {
         preparationTask?.cancel(); preparationTask = nil
         scrobbleTask?.cancel(); scrobbleTask = nil
         let ended = player.endedNormally
-        if report, let choice = currentChoice, !ended || (playingExtraID == choice.item.id && !extraEndReported) {
+        let stoppedGeneration = playbackGeneration
+        if report, let choice = currentChoice,
+           (!choice.item.isAudiobook || hasReportedPlayback || player.audioStarted),
+           !ended || (choice.item.isAudiobook && !audiobookFinished) || (playingExtraID == choice.item.id && !extraEndReported) {
             let ticks = Int64((ended ? player.duration : player.position) * 10_000_000)
             let extraRevision = playingExtraID == choice.item.id ? extraPlaybackRevisions[choice.item.id] : nil
             let preserveWatched = extraWasWatched || ended
             if extraRevision != nil, player.firstFrame { extraResumeTicks[choice.item.id] = ended ? 0 : ticks }
+            if ended && choice.item.isAudiobook {
+                clearAudiobookCheckpoint(choice)
+                recordAudiobookHistory(choice.item.id, finished: true)
+            }
+            let audiobookStop = owner.flatMap { owner in
+                choice.item.isAudiobook ? enqueueAudiobookReport("stop", choice: choice, ticks: ticks, owner: owner) : nil
+            }
             Task {
                 guard let owner, api.owns(owner) else { return }
-                let result = await api.report("stop", choice: choice, ticks: ticks, owner: owner)
+                let result: String?
+                if let audiobookStop { result = await audiobookStop.value }
+                else { result = await reportPlayback("stop", choice: choice, ticks: ticks, owner: owner) }
                 guard api.owns(owner) else { return }
-                lastReportError = result; hasReportedPlayback = true
+                if playbackGeneration == stoppedGeneration { lastReportError = result; hasReportedPlayback = true }
+                if choice.item.isAudiobook, result == nil { await refreshContinueListening() }
                 if let extraRevision, result == nil {
                     if preserveWatched, extraPlaybackRevisions[choice.item.id] == extraRevision { played[choice.item.id] = true }
                     await refreshExtraWatchState(choice.item.id, owner: owner, revision: extraRevision, preserveWatched: preserveWatched)
@@ -1410,6 +1579,10 @@ final class AppModel: ObservableObject {
 
     func back() {
         if screen == .player {
+            if (currentChoice?.item ?? requestedItem)?.isAudiobook == true {
+                screen = playerPreviousScreen
+                return
+            }
             stopPlayback()
             screen = playerPreviousScreen
             if screen == .details, let item = selectedItem { openDetails(item, preservePrevious: true) }

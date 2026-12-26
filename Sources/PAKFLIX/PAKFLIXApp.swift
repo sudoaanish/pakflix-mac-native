@@ -11,6 +11,8 @@ final class PAKFLIXApplicationDelegate: NSObject, NSApplicationDelegate {
     private var window: NSWindow?
     private var router: AppCommandRouter?
     private var model: AppModel?
+    private var audiobookControls: AudiobookMacControls?
+    private var waitingForAudiobookStop = false
 #if PAKFLIX_GATEWAY_TEST && PAKFLIX_SECURE_MEDIA_GATEWAY
     private var synthetic: GatewaySyntheticDriver?
 #endif
@@ -39,6 +41,8 @@ final class PAKFLIXApplicationDelegate: NSObject, NSApplicationDelegate {
         let router = AppCommandRouter(model: model, preview: preview)
         router.window = window
         self.model = model; self.router = router
+        audiobookControls = AudiobookMacControls(model: model)
+        router.audiobookControls = audiobookControls
         window.appearance = NSAppearance(named: .darkAqua)
         window.contentView = NSHostingView(rootView: RootView(model: model, preview: preview, router: router))
         window.titleVisibility = .visible
@@ -54,6 +58,28 @@ final class PAKFLIXApplicationDelegate: NSObject, NSApplicationDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
             NSLog("PAKFLIX: active=%d hidden=%d key=%d frame=%@", NSApp.isActive ? 1 : 0, NSApp.isHidden ? 1 : 0, window.isKeyWindow ? 1 : 0, NSStringFromRect(window.frame))
         }
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if waitingForAudiobookStop { return .terminateLater }
+        guard let model, model.activeAudiobook != nil else { return .terminateNow }
+        model.stopPlayback()
+        guard let report = model.audiobookReportTail else { return .terminateNow }
+        waitingForAudiobookStop = true
+        Task { @MainActor in
+            _ = await report.value
+            finishTermination(sender)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+            self?.finishTermination(sender)
+        }
+        return .terminateLater
+    }
+
+    private func finishTermination(_ sender: NSApplication) {
+        guard waitingForAudiobookStop else { return }
+        waitingForAudiobookStop = false
+        sender.reply(toApplicationShouldTerminate: true)
     }
 
     func applicationWillTerminate(_ notification: Notification) { model?.stopPlayback() }

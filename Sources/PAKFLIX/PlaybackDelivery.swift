@@ -15,6 +15,8 @@ struct PlaybackMediaDescriptor: Sendable {
             kind = .media
             switch choice.source.container.lowercased() {
             case "mp4", "m4v", "mov": demuxer = "mov"
+            case "m4a" where choice.item.isAudiobook, "m4b" where choice.item.isAudiobook: demuxer = "mov"
+            case "mp3" where choice.item.isAudiobook: demuxer = "mp3"
             case "mkv", "webm": demuxer = "matroska"
             case "ts", "mpegts": demuxer = "mpegts"
             default: throw GatewayError.unsupportedPlaylist

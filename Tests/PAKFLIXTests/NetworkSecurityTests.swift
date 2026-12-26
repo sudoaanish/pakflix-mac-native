@@ -146,6 +146,23 @@ final class NetworkRequestSecurityTests: XCTestCase {
         }
         XCTAssertEqual(body["SubtitleStreamIndex"] as? Int,4)
     }
+    func testAudiobookNegotiatesAudioAndUsesTheAudioEndpoint() async throws {
+        let transport = securityTransport(["MediaSources": [["Id": "source", "SupportsDirectPlay": true, "Container": "m4b"]]])
+        let client = api(transport)
+        let book = MediaItem(["Id": "book", "Name": "Fixture", "Type": "AudioBook"])
+        let choice = try await client.playback(for: book)
+        XCTAssertEqual(choice.url.path, "/jellyfin/Audio/book/stream")
+        let request = await transport.last()
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request?.httpBody)) as? [String: Any])
+        let profile = try XCTUnwrap(body["DeviceProfile"] as? [String: Any])
+        let directPlay = try XCTUnwrap(profile["DirectPlayProfiles"] as? [[String: String]])
+        XCTAssertEqual(directPlay.first?["Type"], "Audio")
+        XCTAssertTrue((profile["SubtitleProfiles"] as? [Any])?.isEmpty == true)
+        let descriptor = try PlaybackMediaDescriptor(choice: choice, owner: XCTUnwrap(client.context))
+        XCTAssertEqual(descriptor.demuxer, "mov")
+        XCTAssertFalse(descriptor.address.absoluteString.contains("security-synthetic-token"))
+    }
+
     func testDirectPlayInitiationUsesApprovedURL() async throws {
         let a=api(securityTransport(source(direct:true)));let choice=try await a.playback(for:movie)
         XCTAssertEqual(choice.method,"Direct Play");XCTAssertEqual(choice.url.path,"/jellyfin/Videos/movie/stream")

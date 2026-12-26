@@ -74,9 +74,9 @@ extension MediaItem {
     }
 }
 
-func uniqueItems(_ items: [MediaItem]) -> [MediaItem] {
+func uniqueItems(_ items: [MediaItem], includeAudiobooks: Bool = false) -> [MediaItem] {
     var seen = Set<String>()
-    return items.filter { !$0.id.isEmpty && VideoContentPolicy.permits($0) && seen.insert($0.id).inserted }
+    return items.filter { !$0.id.isEmpty && (VideoContentPolicy.permits($0) || (includeAudiobooks && $0.isAudiobook)) && seen.insert($0.id).inserted }
 }
 
 struct PagedItems {
@@ -89,6 +89,7 @@ struct LibraryView: Identifiable, Hashable {
     let id: String
     let name: String
     let kind: String
+    var isAudiobookLibrary: Bool { kind.lowercased() == "books" }
     init(_ json: [String: Any]) {
         id = json["Id"] as? String ?? ""
         name = json["Name"] as? String ?? ""
@@ -150,12 +151,12 @@ final class MetadataCache {
         guard let data = try? Data(contentsOf: file),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
         guard let raw = json["Items"] as? [[String: Any]], let items = try? raw.map(ValidatedPayload.media) else { return nil }
-        return PagedItems(items: uniqueItems(items), total: json["Total"] as? Int ?? raw.count, returned: json["Returned"] as? Int ?? raw.count)
+        return PagedItems(items: uniqueItems(items, includeAudiobooks: true), total: json["Total"] as? Int ?? raw.count, returned: json["Returned"] as? Int ?? raw.count)
     }
 
     func save(_ page: PagedItems, key: String) {
         let file = folder.appendingPathComponent(digest(key)).appendingPathExtension("json")
-        let json: [String: Any] = ["Items": uniqueItems(page.items).map(\.cacheJSON), "Total": page.total, "Returned": page.returned]
+        let json: [String: Any] = ["Items": uniqueItems(page.items, includeAudiobooks: true).map(\.cacheJSON), "Total": page.total, "Returned": page.returned]
         guard let data = try? JSONSerialization.data(withJSONObject: json) else { return }
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try? data.write(to: file, options: .atomic)
@@ -251,10 +252,16 @@ struct ArtworkView: View {
     var fallbackText: String? = nil
     var contentMode: ArtworkContentMode? = nil
     var ownArtworkOnly = false
+    var coverOverride: URL? = nil
+    var localCover: URL? = nil
+    var onImage: ((CGImage) -> Void)? = nil
     @State private var image: NSImage?
     private var bucket: Int { [128, 256, 512, 768, 1024, 1536, 1920, 2560].first { $0 >= width } ?? 2560 }
     private var revision: String { (type == "Logo" ? item?.logoTag : type == "Backdrop" ? item?.backdropTag : item?.imageTag) ?? "" }
     private var mode: ArtworkContentMode { contentMode ?? (type == "Logo" ? .fit : .fill) }
+    private var localCoverRevision: Date? {
+        try? localCover?.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+    }
     var body: some View {
         Group {
             if let image {
@@ -269,10 +276,29 @@ struct ArtworkView: View {
             }
         }
         .accessibilityHidden(true)
-        .task(id: "\(api.context?.id.uuidString ?? "")|\(item?.id ?? userID ?? personID ?? "")|\(type)|\(bucket)|\(revision)|\(ownArtworkOnly)|\(ownArtworkOnly ? item?.thumbTag ?? "" : "")|\(ownArtworkOnly ? item?.backdropTag ?? "" : "")") {
+        .task(id: "\(api.context?.id.uuidString ?? "")|\(item?.id ?? userID ?? personID ?? "")|\(type)|\(bucket)|\(revision)|\(coverOverride?.absoluteString ?? "")|\(localCoverRevision?.timeIntervalSinceReferenceDate ?? 0)|\(ownArtworkOnly)|\(ownArtworkOnly ? item?.thumbTag ?? "" : "")|\(ownArtworkOnly ? item?.backdropTag ?? "" : "")") {
             guard let owner = api.context, api.owns(owner), let namespace = api.cacheNamespace else { image = nil; return }
-            if ownArtworkOnly { image = nil }
-            let types = ownArtworkOnly ? item?.ownExtraArtwork ?? [] : [type]
+            if ownArtworkOnly || item?.isAudiobook == true { image = nil }
+            if let localCover, let cover = NSImage(contentsOf: localCover),
+               let cg = cover.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+                image = cover
+                onImage?(cg)
+                return
+            }
+            if let coverOverride = AudiobookMetadata.approvedCover(coverOverride),
+               let data = try? await ArtworkCache.shared.data(for: URLRequest(url: coverOverride), namespace: "audible-cover"),
+               api.owns(owner), !Task.isCancelled, let cover = NSImage(data: data),
+               let cg = cover.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+                image = cover
+                onImage?(cg)
+                return
+            }
+            let types: [String]
+            if let item, item.isAudiobook {
+                types = ["Primary"] + item.ownExtraArtwork.filter { $0 != "Primary" }
+            } else {
+                types = ownArtworkOnly ? item?.ownExtraArtwork ?? [] : [type]
+            }
             for candidate in types {
                 guard api.owns(owner), !Task.isCancelled else { return }
                 guard let request = api.artworkRequest(item: item, type: candidate, width: bucket, userID: userID, personID: personID),
@@ -283,7 +309,7 @@ struct ArtworkView: View {
                     return DecodedArtwork(image: cg)
                 }.value
                 guard api.owns(owner), !Task.isCancelled else { return }
-                if let decoded { image = NSImage(cgImage: decoded.image, size: .zero); return }
+                if let decoded { image = NSImage(cgImage: decoded.image, size: .zero); onImage?(decoded.image); return }
             }
         }
     }
