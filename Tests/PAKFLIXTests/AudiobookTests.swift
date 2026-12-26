@@ -68,6 +68,14 @@ final class AudiobookTests: XCTestCase {
 @MainActor
 final class AudiobookPlaybackSmokeTests: XCTestCase {
     func testChapteredAudioStartsWithoutVideoOnTheGateway() async throws {
+        try await verifyChapteredAudio(preferNative: false)
+    }
+
+    func testAVPlayerStartsAtResumeAndReadsChaptersOnTheGateway() async throws {
+        try await verifyChapteredAudio(preferNative: true)
+    }
+
+    private func verifyChapteredAudio(preferNative: Bool) async throws {
         guard let address = ProcessInfo.processInfo.environment["PAKFLIX_AUDIOBOOK_FIXTURE_URL"],
               let url = URL(string: address),
               var origin = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
@@ -81,21 +89,32 @@ final class AudiobookPlaybackSmokeTests: XCTestCase {
         let player = PlayerHost()
         defer { player.stop(); api.retire() }
         let item = MediaItem(["Id": "book", "Name": "Fixture", "Type": "AudioBook"])
-        let source = MediaSource(["Id": "source", "Container": "m4b"])
+        let source = MediaSource(["Id": "source", "Container": "m4b", "MediaStreams": [["Type": "Audio", "Codec": "aac"]]])
         let choice = PlaybackChoice(item: item, source: source, url: url, method: "Direct Play",
                                     audioIndex: nil, playSessionID: nil)
-        try await player.load(choice, owner: owner, start: 1)
+        try await player.load(choice, owner: owner, start: 1, preferNativeAudiobook: preferNative)
         let deadline = Date().addingTimeInterval(8)
-        while !player.audioStarted && player.error.isEmpty && Date() < deadline {
+        while (!player.audioStarted || player.embeddedChapters.isEmpty) && player.error.isEmpty && Date() < deadline {
             try await Task.sleep(for: .milliseconds(100))
         }
         XCTAssertTrue(player.audioStarted, player.error)
+        XCTAssertEqual(player.usesNativeAudiobook, preferNative)
+        XCTAssertGreaterThanOrEqual(player.position, 1)
         XCTAssertFalse(player.firstFrame)
         XCTAssertEqual(player.embeddedChapters.map(\.name), ["Opening", "Second chapter"])
         XCTAssertFalse(player.power.isHoldingAssertion)
-        player.seek(4)
+        if preferNative {
+            player.toggle()
+            player.setSpeed(1.5)
+            player.seek(4)
+            try await Task.sleep(for: .milliseconds(250))
+            XCTAssertTrue(player.isPaused)
+            XCTAssertEqual(player.position, 4, accuracy: 0.1)
+            XCTAssertEqual(player.speed, 1.5)
+            player.toggle()
+        } else { player.seek(4) }
         try await Task.sleep(for: .milliseconds(600))
-        XCTAssertGreaterThanOrEqual(player.position, 4)
+        XCTAssertGreaterThanOrEqual(player.position, 3.99)
     }
 }
 

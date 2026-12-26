@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import SwiftUI
 import NativePlayer
 
@@ -15,8 +16,10 @@ final class PlayerHost: ObservableObject {
     @Published private(set) var audioStarted = false
     @Published private(set) var embeddedChapters: [MediaChapter] = []
     private var didReadAudioChapters = false
-    var embeddedAudiobookDescription: String? { view.audiobookDescription }
-    var playbackStarted: Bool { view.audioOnly ? audioStarted : firstFrame }
+    private var nativeAudio: AudiobookAVPlayer?
+    var usesNativeAudiobook: Bool { nativeAudio != nil }
+    var embeddedAudiobookDescription: String? { nativeAudio?.summary ?? (nativeAudio == nil ? view.audiobookDescription : nil) }
+    var playbackStarted: Bool { usesNativeAudiobook || view.audioOnly ? audioStarted : firstFrame }
     @Published var isPaused = false
     @Published var isBuffering = false
     @Published var endedNormally = false
@@ -64,7 +67,7 @@ final class PlayerHost: ObservableObject {
         }
     }
 
-    func load(_ choice: PlaybackChoice, owner: SessionContext, start: Double) async throws {
+    func load(_ choice: PlaybackChoice, owner: SessionContext, start: Double, preferNativeAudiobook: Bool = true) async throws {
 #if PAKFLIX_SECURE_MEDIA_GATEWAY
         terminalDeliveryError = nil
         let descriptor = try PlaybackMediaDescriptor(choice: choice, owner: owner)
@@ -73,6 +76,12 @@ final class PlayerHost: ObservableObject {
         gatewaySetupSeconds = Double(DispatchTime.now().uptimeNanoseconds - setup) / 1e9
         try Task.checkCancellation(); try owner.check()
         try delivery.activate(attempt, owner: owner)
+        if preferNativeAudiobook, audioMode != "CoreAudio", AudiobookAVPlayer.supports(choice),
+           descriptor.kind == .media {
+            loadAudiobook(url, start: start)
+            return
+        }
+        stopNativeAudiobook()
         view.configureGatewayMedia(descriptor.demuxer)
         loadNative(url, start: start, audioOnly: choice.item.isAudiobook)
         if !error.isEmpty { delivery.stop(); throw GatewayError.transport }
@@ -112,6 +121,62 @@ final class PlayerHost: ObservableObject {
         refresh()
     }
 
+    private func loadAudiobook(_ url: URL, start: Double) {
+        stopNativeAudiobook()
+        playbackRequested = false
+        view.stopPlayback()
+        refresh()
+        mediaAttemptID = UUID()
+        playbackRequested = true
+        transport = PlaybackTransportPolicy()
+#if PAKFLIX_SECURE_MEDIA_GATEWAY
+        terminalHandled = false
+#endif
+        position = start
+        speed = 1
+        nativeAudio = AudiobookAVPlayer(url: url, start: start, speed: speed, volume: volume) { [weak self] in
+            self?.refresh()
+        }
+        refresh()
+    }
+
+    private func stopNativeAudiobook() {
+        nativeAudio?.stop()
+        nativeAudio = nil
+    }
+
+    private func refreshAudiobook(_ audio: AudiobookAVPlayer) {
+        let time = audio.player.currentTime().seconds
+        let length = audio.item.duration.seconds
+        let playing = audio.player.timeControlStatus == .playing
+        let opened = audio.item.status == .readyToPlay
+        let failed = audio.item.status == .failed || audio.seekFailed
+        if let target = audio.seekTarget { position = target }
+        else if time.isFinite { position = max(0, time) }
+        if length.isFinite && length > 0 { duration = length }
+        if playing && audio.seekTarget == nil && opened && !audioStarted {
+            audioStarted = true
+            audio.loadMetadata()
+        }
+        if embeddedChapters != audio.chapters { embeddedChapters = audio.chapters }
+        if isPlaying != playing { isPlaying = playing }
+        if mediaOpened != opened { mediaOpened = opened }
+        if isPaused == audio.wantsPlayback { isPaused = !audio.wantsPlayback }
+        let buffering = !audio.ended && !failed && (audio.seekTarget != nil || (audio.wantsPlayback && !playing))
+        if isBuffering != buffering { isBuffering = buffering }
+        if endedNormally != audio.ended { endedNormally = audio.ended }
+        if activeOutput != "AVPlayer" { activeOutput = "AVPlayer" }
+        if failed && error.isEmpty { error = "AVPlayer could not open or seek this audiobook." }
+        let state = audio.ended ? "Ended" : failed ? "Error" : buffering ? "Buffering" : playing ? "Playing" : "Paused"
+        if transportState != state { transportState = state }
+#if PAKFLIX_SECURE_MEDIA_GATEWAY
+        if !terminalHandled && (audio.ended || failed) {
+            terminalHandled = true
+            delivery.stop()
+        }
+#endif
+    }
+
     func beginMediaReplacement() { transport.beginReplacement(now: ProcessInfo.processInfo.systemUptime); refresh() }
     func finishMediaReplacement() { transport.finishReplacement(); refresh() }
 
@@ -123,11 +188,31 @@ final class PlayerHost: ObservableObject {
         refresh()
     }
 
-    func toggle() { view.togglePause(); refresh() }
-    func seek(_ seconds: Double) { view.seek(to: seconds); position = seconds }
-    func seekBy(_ seconds: Double) { view.seek(by: seconds); refresh() }
-    func setVolume(_ value: Int) { view.setPlayerVolume(value); refresh() }
-    func setSpeed(_ value: Double) { speed = value; view.setPlaybackSpeed(value) }
+    func toggle() {
+        if let nativeAudio { nativeAudio.toggle() }
+        else { view.togglePause() }
+        refresh()
+    }
+    func seek(_ seconds: Double) {
+        if let nativeAudio { nativeAudio.seek(seconds) }
+        else { view.seek(to: seconds) }
+        position = seconds
+    }
+    func seekBy(_ seconds: Double) {
+        if usesNativeAudiobook { seek(max(0, min(position + seconds, duration))) }
+        else { view.seek(by: seconds); refresh() }
+    }
+    func setVolume(_ value: Int) {
+        if let nativeAudio {
+            volume = max(0, min(100, value))
+            nativeAudio.player.volume = Float(volume) / 100
+        } else { view.setPlayerVolume(value); refresh() }
+    }
+    func setSpeed(_ value: Double) {
+        speed = value
+        if let nativeAudio { nativeAudio.setSpeed(value) }
+        else { view.setPlaybackSpeed(value) }
+    }
     func audioTrack(_ id: Int) { view.selectAudioTrack(id); refresh() }
     func audioSourceIndex(_ index: Int, ordinal: Int) { view.selectAudioSourceIndex(index, ordinal: ordinal); refresh() }
     func subtitleTrack(_ id: Int) { view.selectSubtitleTrack(id); refresh() }
@@ -154,7 +239,7 @@ final class PlayerHost: ObservableObject {
         delivery.stop(); terminalHandled = true; terminalDeliveryError = nil
 #endif
         mediaAttemptID = UUID(); transport.reset()
-        playbackRequested = false; power.release(); view.stopPlayback(); pendingURL = nil; refresh() }
+        playbackRequested = false; power.release(); stopNativeAudiobook(); view.stopPlayback(); pendingURL = nil; refresh() }
 
     func refresh() {
         // A retired media callback must not republish the previous title's state
@@ -191,6 +276,7 @@ final class PlayerHost: ObservableObject {
             if powerTransitionReason != power.transitionReason { powerTransitionReason = power.transitionReason }
             return
         }
+        if let nativeAudio { refreshAudiobook(nativeAudio); return }
         if position != view.positionSeconds { position = view.positionSeconds }
         if duration != view.durationSeconds { duration = view.durationSeconds }
         if isPlaying != view.playing { isPlaying = view.playing }
@@ -234,7 +320,7 @@ final class PlayerHost: ObservableObject {
 #if PAKFLIX_SECURE_MEDIA_GATEWAY
     private func failSecurePlayback() {
         mediaAttemptID = UUID(); transport.reset()
-        terminalHandled = true; delivery.stop(); playbackRequested = false; power.release(); view.stopPlayback(); refresh()
+        terminalHandled = true; delivery.stop(); playbackRequested = false; power.release(); stopNativeAudiobook(); view.stopPlayback(); refresh()
         terminalDeliveryError = "Secure playback ended. Retry to prepare a new playback session."
         error = terminalDeliveryError!
     }

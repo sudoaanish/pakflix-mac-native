@@ -94,6 +94,10 @@ struct AudiobookDetailsView: View {
                                 }.buttonStyle(ActionStyle(prominent: true))
                                 Button("Look Up Edition") { showLookup = true }.buttonStyle(ActionStyle())
                                 Menu {
+                                    if item.resumeTicks > 0 || model.activeAudiobook?.id == item.id {
+                                        Button("Start from Beginning") { model.play(item, startSeconds: 0) }
+                                        Divider()
+                                    }
 #if PAKFLIX_LOCAL_COVER_OVERRIDE
                                     Button("Choose Cover Image…") { showCoverImport = true }
                                     if model.audiobookLocalCoverURL(item) != nil || model.audiobookCover(item) != nil {
@@ -228,7 +232,11 @@ struct AudiobookPlayerView: View {
                         Text(audiobookDuration(max(0, end - position) / player.speed) + " left in chapter")
                             .foregroundStyle(.secondary)
                     }
-                    if model.playbackLoading { ProgressView(model.startupStage) }
+                    if model.playbackLoading {
+                        ProgressView(model.startupStage)
+                        if !model.startupDetail.isEmpty { Text(model.startupDetail).foregroundStyle(.secondary) }
+                        Button("Cancel") { model.stopAudiobook() }.buttonStyle(QuietButtonStyle())
+                    }
                     if let recovery = model.audiobookRecovery(item), player.audioStarted {
                         Button("Use Local Position · " + listeningTime(recovery)) {
                             if let position = model.takeAudiobookRecovery(item) { model.seekAudiobook(position) }

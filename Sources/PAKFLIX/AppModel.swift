@@ -193,6 +193,8 @@ final class AppModel: ObservableObject {
     private(set) var mutationTasks: [UUID: Task<Void, Never>] = [:]
     private var catalogPageSizes: [Screen: Int] = [:]
 
+    private var audiobookChapterObservation: AnyCancellable?
+
     init(api suppliedAPI: JellyfinAPI? = nil, persistence: SessionPersisting? = nil, startBackgroundTasks: Bool = true, playerHost: PlayerHost? = nil) {
         player = playerHost ?? PlayerHost()
         api = suppliedAPI ?? JellyfinAPI()
@@ -201,6 +203,13 @@ final class AppModel: ObservableObject {
         if suppliedAPI == nil { restoreSavedSession() }
         api.onUnauthorized = { [weak self] owner in self?.sessionRejected(owner) }
         subtitleObservation = player.$subtitleTracks.sink { [weak self] tracks in self?.updateSubtitleState(tracks) }
+        audiobookChapterObservation = player.$embeddedChapters.sink { [weak self] chapters in
+            guard !chapters.isEmpty, let self, player.usesNativeAudiobook,
+                  let choice = currentChoice, choice.item.isAudiobook else { return }
+            audiobookChapters[choice.item.id] = chapters
+            if let summary = player.embeddedAudiobookDescription { audiobookDescriptions[choice.item.id] = summary }
+            saveAudiobookFileMetadata(choice)
+        }
         if suppliedAPI != nil { restoreHomeCache() }
         guard startBackgroundTasks else { return }
         if let owner = api.context {
@@ -988,12 +997,28 @@ final class AppModel: ObservableObject {
                 guard api.owns(owner), generation == playbackGeneration else { return }
                 startupStage = playable.isAudiobook ? "Waiting for audio" : "Waiting for first frame"
                 try await player.load(choice, owner: owner, start: start)
-                for attempt in 0..<2 {
-                    do { try await waitForPlaybackStart(deadline: mediaDeadline); break }
-                    catch {
-                        if attempt == 1 || !isTransient(error) || mediaDeadline.timeIntervalSinceNow < 3 { throw error }
-                        startupDetail = "The server is fetching media. Retrying…"
-                        try await player.load(choice, owner: owner, start: start)
+                if playable.isAudiobook {
+                    let audioDeadline = mediaStarted.addingTimeInterval(120)
+                    if player.usesNativeAudiobook {
+                        do { try await waitForPlaybackStart(deadline: min(audioDeadline, Date().addingTimeInterval(25))) }
+                        catch {
+                            try Task.checkCancellation()
+                            guard api.owns(owner), generation == playbackGeneration else { return }
+                            startupDetail = "Trying the alternate audio player…"
+                            try await player.load(choice, owner: owner, start: start, preferNativeAudiobook: false)
+                            try await waitForPlaybackStart(deadline: audioDeadline, trackAudiobookProgress: true)
+                        }
+                    } else {
+                        try await waitForPlaybackStart(deadline: audioDeadline, trackAudiobookProgress: true)
+                    }
+                } else {
+                    for attempt in 0..<2 {
+                        do { try await waitForPlaybackStart(deadline: mediaDeadline); break }
+                        catch {
+                            if attempt == 1 || !isTransient(error) || mediaDeadline.timeIntervalSinceNow < 3 { throw error }
+                            startupDetail = "The server is fetching media. Retrying…"
+                            try await player.load(choice, owner: owner, start: start)
+                        }
                     }
                 }
                 try Task.checkCancellation()
@@ -1048,14 +1073,30 @@ final class AppModel: ObservableObject {
         return ["timeout", "network", "loading failed", "failed to open", "connection reset"].contains { description.contains($0) }
     }
 
-    private func waitForPlaybackStart(deadline: Date = Date().addingTimeInterval(60)) async throws {
+    private func waitForPlaybackStart(deadline: Date = Date().addingTimeInterval(60),
+                                      trackAudiobookProgress: Bool = false) async throws {
+#if PAKFLIX_SECURE_MEDIA_GATEWAY
+        var received: UInt64 = 0
+        var lastProgress = Date()
+        var nextSample = lastProgress
+#endif
         while deadline.timeIntervalSinceNow > 0 {
             try Task.checkCancellation()
             if player.playbackStarted { return }
             if !player.error.isEmpty { throw NSError(domain: "PAKFLIX", code: 1, userInfo: [NSLocalizedDescriptionKey: player.error]) }
+#if PAKFLIX_SECURE_MEDIA_GATEWAY
+            if trackAudiobookProgress, Date() >= nextSample {
+                nextSample = Date().addingTimeInterval(1)
+                if let stats = await player.delivery.current?.diagnostics(), stats.bytes > received {
+                    received = stats.bytes
+                    lastProgress = Date()
+                }
+                if Date().timeIntervalSince(lastProgress) >= 60 { break }
+            }
+#endif
             try await Task.sleep(nanoseconds: 100_000_000)
         }
-        throw NSError(domain: "PAKFLIX", code: 2, userInfo: [NSLocalizedDescriptionKey: "Media did not start within 60 seconds."])
+        throw NSError(domain: "PAKFLIX", code: 2, userInfo: [NSLocalizedDescriptionKey: "Media did not start before the playback timeout."])
     }
 
     var activeSkipSegment: MediaSegment? {

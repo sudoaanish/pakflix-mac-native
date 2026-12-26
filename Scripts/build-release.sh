@@ -8,8 +8,8 @@ if [[ "$(uname -m)" != arm64 || ! -f /opt/homebrew/opt/mpv/lib/libmpv.2.dylib ]]
 fi
 
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
-version="${PAKFLIX_VERSION:-2.0.0}"
-build_number="${PAKFLIX_BUILD_NUMBER:-20000}"
+version="${PAKFLIX_VERSION:-2.1.0}"
+build_number="${PAKFLIX_BUILD_NUMBER:-20100}"
 variant="${PAKFLIX_BUILD_VARIANT:-release}"
 build_configuration="${PAKFLIX_BUILD_CONFIGURATION:-release}"
 if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || ! "$build_number" =~ ^[1-9][0-9]*$ ]]; then
@@ -61,7 +61,7 @@ build_args=(--configuration "$build_configuration" --arch arm64 --scratch-path "
 if [[ "$variant" == qa ]]; then
     build_args+=(-Xswiftc -DPAKFLIX_QA -Xswiftc -DPAKFLIX_UPDATE_QA)
 fi
-if [[ "${PAKFLIX_LOCAL_COVER_OVERRIDE:-0}" == 1 ]]; then
+if [[ "${PAKFLIX_LOCAL_COVER_OVERRIDE:-1}" == 1 ]]; then
     build_args+=(-Xswiftc -DPAKFLIX_LOCAL_COVER_OVERRIDE)
 fi
 xcrun swift build --jobs 4 "${build_args[@]}" >&2
