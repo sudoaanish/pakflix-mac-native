@@ -39,7 +39,9 @@ Go back to browsing while the book keeps playing. The listening strip, menu bar 
 
 Open a Jellyfin Home Videos & Photos library to browse folders, play videos, or step through photos with the arrow keys.
 
-Choose **View → Customize Navigation Bar…** to reorder or hide tabs. Home stays first, followed by Collections when available and your supported libraries. Originals is available as an optional tab. PAKFLIX remembers your layout for each Jellyfin account on this Mac.
+Home gives you shortcuts to the supported libraries available to your Jellyfin account. Open a movie or TV library to browse by genre.
+
+Choose **View → Customize Navigation Bar…** to reorder or hide tabs or merge your personal media libraries into one entry on Home and in the tab bar. Home stays first, and Originals is an optional tab. PAKFLIX remembers these choices for each Jellyfin account on this Mac.
 
 ### Find your next watch
 

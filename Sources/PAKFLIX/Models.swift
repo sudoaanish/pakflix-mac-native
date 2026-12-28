@@ -338,6 +338,11 @@ enum VideoContentPolicy {
 
 extension MediaItem {
     var hasBackdrop: Bool { backdropTag != nil || inheritedArtwork["ParentBackdropItemId"] != nil }
+    var wideArtworkOrder: [String] {
+        let hasThumb = thumbTag != nil || inheritedArtwork["ParentThumbItemId"] != nil
+        if hasThumb { return hasBackdrop ? ["Thumb", "Backdrop", "Primary"] : ["Thumb", "Primary"] }
+        return hasBackdrop ? ["Backdrop", "Primary"] : ["Primary"]
+    }
     var hasLogo: Bool { logoTag != nil || inheritedArtwork["ParentLogoItemId"] != nil }
     var cast: [MediaPerson] { people.filter { $0.type == "Actor" } }
     var guestStars: [MediaPerson] { people.filter { $0.type == "GuestStar" } }

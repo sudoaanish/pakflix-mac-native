@@ -24,6 +24,7 @@ struct RootView: View {
                             if model.library(for: model.screen)?.isPersonalMedia == true {
                                 PersonalMediaView(model: model, target: model.screen).id(model.screen)
                             } else { CatalogView(model: model, target: model.screen).id(model.screen) }
+                        case .mergedPersonalLibraries: MergedPersonalLibrariesView(model: model)
                         case .collections: CatalogView(model: model, target: .collections)
                         case .search: SearchView(model: model)
                         case .details:
@@ -183,7 +184,13 @@ private struct MediaCard: View {
     @State private var hovered = false
     @State private var sessionGeneration: UUID?
     @FocusState private var focused: Bool
-    private var artworkType: String { style == .poster || item.kind == "Episode" || !item.hasBackdrop ? "Primary" : "Backdrop" }
+    private var artworkType: String {
+        if style == .poster || item.isAudiobook || item.kind == "Episode" { return "Primary" }
+        return item.wideArtworkOrder.first ?? "Primary"
+    }
+    private var artworkFallbacks: [String] {
+        style == .poster || item.isAudiobook || item.kind == "Episode" ? [] : Array(item.wideArtworkOrder.dropFirst())
+    }
     private var artworkHeight: CGFloat { item.isAudiobook ? width : style == .poster ? width * 1.5 : width * 9 / 16 }
     private var bookmark: String { context + "|" + item.id }
     var body: some View {
@@ -195,7 +202,7 @@ private struct MediaCard: View {
         } label: {
             VStack(alignment: .leading, spacing: 8) {
                 ZStack(alignment: .bottomLeading) {
-                    ArtworkView(api: model.api, item: item, type: artworkType, width: Int(width * 2), coverOverride: model.audiobookCover(item), localCover: model.audiobookLocalCoverURL(item))
+                    ArtworkView(api: model.api, item: item, type: artworkType, width: Int(width * 2), coverOverride: model.audiobookCover(item), localCover: model.audiobookLocalCoverURL(item), fallbackTypes: artworkFallbacks)
                         .frame(width: width, height: artworkHeight).clipped().cornerRadius(Brand.cardRadius)
                     if (style == .landscape || item.isAudiobook) && item.runtimeTicks > 0 && item.resumeTicks > 0 {
                         VStack { Spacer(); WatchProgress(fraction: Double(item.resumeTicks) / Double(item.runtimeTicks))
@@ -266,36 +273,32 @@ private struct ExpandedPreview: View {
     @EnvironmentObject private var preview: HoverPreview
     @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var expanded = false
-    @State private var audiobookHeight: CGFloat = 0
+    @State private var measuredHeight: CGFloat = 0
 
     private var panelBounds: CGRect {
-        guard item.isAudiobook, audiobookHeight > 0 else { return target }
-        let y = min(max(12, source.minY - 12), max(12, browserHeight - audiobookHeight - 12))
-        return CGRect(x: target.minX, y: y, width: target.width, height: audiobookHeight)
+        let height = min(measuredHeight > 0 ? measuredHeight : target.height, max(1, browserHeight - 84))
+        let y = min(max(72, source.minY - 12), max(72, browserHeight - height - 12))
+        return CGRect(x: target.minX, y: y, width: target.width, height: height)
     }
 
     var body: some View {
         let w = expanded ? target.width : source.width
         let sourcePoster = source.height > source.width * 1.3
-        let artHeight = item.isAudiobook ? (expanded ? min(150, w - 32) : w) : expanded ? (w-32) * 9 / 16 : source.width * (sourcePoster ? 1.5 : 9 / 16)
+        let artHeight = expanded
+            ? min(item.isAudiobook ? min(150, w - 32) : (w - 32) * 9 / 16, max(72, (browserHeight - 84) * 0.42))
+            : source.width * (item.isAudiobook ? 1 : sourcePoster ? 1.5 : 9 / 16)
         let bounds = panelBounds
         let h = expanded ? bounds.height : artHeight
-        let content = HoverPanel(model: model, item: item, artworkWidth: expanded ? w - 32 : w,
-                                 artworkHeight: artHeight, sourcePoster: sourcePoster)
-        Group {
-            if item.isAudiobook {
-                content.frame(width: expanded ? w - 32 : w)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(expanded ? 16 : 0)
-                    .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
-                        if expanded { audiobookHeight = height }
-                    }
-                    .frame(height: expanded ? nil : h, alignment: .top)
-            } else {
-                content.frame(width: expanded ? w - 32 : w, height: expanded ? h - 32 : h, alignment: .top)
-                    .padding(expanded ? 16 : 0).frame(width: w, height: h)
+        HoverPanel(model: model, item: item, artworkWidth: expanded ? w - 32 : w,
+                   artworkHeight: artHeight, sourcePoster: sourcePoster && !expanded)
+            .frame(width: expanded ? w - 32 : w)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(expanded ? 16 : 0)
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
+                if expanded { measuredHeight = height }
             }
-        }.clipped()
+            .frame(width: w, height: h, alignment: .top)
+            .clipped()
             .modifier(FloatingSurface()).shadow(color: .black.opacity(0.4), radius: 18, y: 8)
             .position(x: expanded ? bounds.midX : source.midX, y: expanded ? bounds.midY : source.minY + h / 2)
             .onAppear {
@@ -317,10 +320,26 @@ private struct HoverPanel: View {
     private enum PreviewAction { case play, info }
     @FocusState private var focusedAction: PreviewAction?
     @State private var keyMonitor: Any?
+    @State private var loadedArtworkType: String?
+    private var landscapeTypes: [String] {
+        item.isAudiobook || sourcePoster || item.kind == "Episode" ? ["Primary"] : item.wideArtworkOrder
+    }
     var body: some View {
         VStack(alignment: .center, spacing: 10) {
-            ArtworkView(api: model.api, item: item, type: item.isAudiobook || sourcePoster || item.kind == "Episode" || !item.hasBackdrop ? "Primary" : "Backdrop", width: 600, contentMode: item.isAudiobook ? .fit : nil, coverOverride: model.audiobookCover(item), localCover: model.audiobookLocalCoverURL(item))
-                .frame(width: item.isAudiobook ? artworkHeight : nil, height: artworkHeight).frame(maxWidth: .infinity).clipped().cornerRadius(6)
+            ArtworkView(api: model.api, item: item, type: landscapeTypes.first ?? "Primary", width: 600,
+                        contentMode: item.isAudiobook ? .fit : nil, coverOverride: model.audiobookCover(item),
+                        localCover: model.audiobookLocalCoverURL(item), fallbackTypes: Array(landscapeTypes.dropFirst()),
+                        fitPortraitArtwork: !sourcePoster && !item.isAudiobook,
+                        onArtworkType: { loadedArtworkType = $0 })
+                .frame(width: item.isAudiobook ? artworkHeight : nil, height: artworkHeight)
+                .frame(maxWidth: .infinity).background(Brand.surface).clipped()
+                .overlay(alignment: .bottomLeading) {
+                    if loadedArtworkType == "Backdrop", item.hasLogo, !sourcePoster, !item.isAudiobook {
+                        ArtworkView(api: model.api, item: item, type: "Logo", width: 512, silentPlaceholder: true)
+                            .frame(width: artworkWidth * 0.49, height: min(48, artworkHeight * 0.3), alignment: .bottomLeading)
+                            .padding(10).shadow(color: .black.opacity(0.85), radius: 5)
+                    }
+                }.cornerRadius(6)
             Text(item.name).font(.headline).lineLimit(2).multilineTextAlignment(.center)
             HStack(spacing: 8) {
                 if let year = item.year { Text(String(year)) }
@@ -615,12 +634,20 @@ private struct HomeView: View {
                 MediaRail(model: model, title: "Audiobooks", items: model.latestAudiobooks, style: .poster,
                           destination: model.audiobookLibraries.isEmpty ? nil : .audiobooks)
                 MediaRail(model: model, title: "Collections", items: model.collections, style: .discovery, rowKey: "collections")
-                ForEach(Array((model.genres[.movies] ?? []).prefix(2)), id: \.self) { name in GenreRail(model: model, kind: "Movie", name: name) }
-                ForEach(Array((model.genres[.shows] ?? []).prefix(2)), id: \.self) { name in GenreRail(model: model, kind: "Series", name: name) }
-                HStack(spacing: 16) {
-                    Button("Explore All Movies") { model.show(.movies) }
-                    Button("Explore All Shows") { model.show(.shows) }
-                }.buttonStyle(ActionStyle()).padding(.horizontal, 32)
+                if !model.libraryDestinations.isEmpty {
+                    VStack(alignment: .leading, spacing: 16) {
+                        Text("Libraries").font(Brand.section)
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 180), spacing: 16)], spacing: 16) {
+                            ForEach(model.libraryDestinations) { destination in
+                                Button { model.show(destination.screen) } label: {
+                                    Text(destination.name)
+                                        .multilineTextAlignment(.leading)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }.buttonStyle(ActionStyle())
+                            }
+                        }
+                    }.padding(.horizontal, Brand.margin(width))
+                }
             }.padding(.top, model.heroItems.isEmpty ? 72 : 0)
                 .padding(.bottom, 48).background(ScrollBookmark(model: model, key: "home"))
         }
@@ -699,7 +726,7 @@ private struct CatalogView: View {
     private var grouping: AudiobookGrouping { isAudiobook ? model.audiobookGrouping : .title }
     private var title: String {
         if case .libraryGenre(_, let name) = target { return name }
-        if let library = model.library(for: target) { return library.name }
+        if let destination = model.libraryDestinations.first(where: { $0.screen == target }) { return destination.name }
         switch target { case .collections: return "Collections"; case .audiobooks: return "Audiobooks"; case .movies: return "Movies"; case .shows: return "TV Shows"; case .originals: return "PAKFLIX Originals"; case .genre(_, let name), .originalsGenre(let name): return name; case .search: return "Search Results"; default: return "Titles" }
     }
     private var narrators: [String] { Array(Set(bucket.items.flatMap { model.audiobookNarrators($0) })).sorted() }

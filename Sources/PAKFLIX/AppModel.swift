@@ -10,6 +10,7 @@ enum Screen: Hashable {
     case extrasGrid(ExtrasGrid)
     case audiobooks, collections
     case library(String)
+    case mergedPersonalLibraries
     case libraryGenre(libraryID: String, name: String)
     case personalFolder(libraryID: String, folderID: String, name: String)
 
@@ -46,14 +47,49 @@ final class AppModel: ObservableObject {
     @Published var customizingNavigation = false
     @Published private var navigationLayout = NavigationLayout()
 
+    var personalLibraries: [LibraryView] { libraries.filter(\.isPersonalMedia) }
+    var personalLibraryGroup: PersonalLibraryGroup? { navigationLayout.personalLibraryGroup }
+    var mergedPersonalMembers: [LibraryView] {
+        let members = personalLibraryGroup?.members(in: libraries) ?? []
+        return members.count >= 2 ? members : []
+    }
+
+    func setPersonalLibraryGroup(_ group: PersonalLibraryGroup?) {
+        let wasBrowsingGroup = navigationSection == .mergedPersonalLibraries
+        if let group {
+            let name = group.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let ids = Set(group.members(in: libraries).map(\.id))
+            guard !name.isEmpty, ids.count >= 2 else { return }
+            navigationLayout.personalLibraryGroup = PersonalLibraryGroup(name: name, libraryIDs: ids)
+        } else {
+            navigationLayout.personalLibraryGroup = nil
+            navigation.removeAll { $0.screen == .mergedPersonalLibraries }
+        }
+        saveNavigationLayout()
+        if wasBrowsingGroup && mergedPersonalMembers.isEmpty { returnHomeAfterLibraryChange() }
+    }
+
+    var libraryDestinations: [NavigationTab] {
+        let members = mergedPersonalMembers
+        let memberIDs = Set(members.map(\.id))
+        return libraries.compactMap { library in
+            guard library.catalogKind != nil else { return nil }
+            if memberIDs.contains(library.id) {
+                guard library.id == members.first?.id, let group = personalLibraryGroup else { return nil }
+                return NavigationTab(id: "merged-personal", screen: .mergedPersonalLibraries, name: group.name)
+            }
+            let name = library.isAudiobookLibrary && library.name.caseInsensitiveCompare("Books") == .orderedSame
+                ? "Audiobooks" : library.name
+            return NavigationTab(id: "library|" + library.id, screen: .library(library.id), name: name)
+        }
+    }
+
     var availableNavigationTabs: [NavigationTab] {
         var tabs = [NavigationTab(id: "home", screen: .home, name: "Home")]
         if !collections.isEmpty || libraries.contains(where: { $0.kind.lowercased() == "boxsets" }) {
             tabs.append(NavigationTab(id: "collections", screen: .collections, name: "Collections"))
         }
-        tabs += libraries.filter { $0.catalogKind != nil }.map {
-            NavigationTab(id: "library|" + $0.id, screen: .library($0.id), name: $0.name)
-        }
+        tabs += libraryDestinations
         tabs.append(NavigationTab(id: "originals", screen: .originals, name: "Originals"))
         return navigationLayout.ordered(tabs)
     }
@@ -83,7 +119,8 @@ final class AppModel: ObservableObject {
     func resetNavigationLayout() {
         navigationLayout = NavigationLayout()
         saveNavigationLayout()
-        if navigationSection == .originals { returnHomeAfterLibraryChange() }
+        if navigationSection == .originals || navigationSection == .mergedPersonalLibraries { returnHomeAfterLibraryChange() }
+        navigation.removeAll { $0.screen == .mergedPersonalLibraries }
     }
 
     private func saveNavigationLayout() {
@@ -121,7 +158,7 @@ final class AppModel: ObservableObject {
     }
 
     func refreshNavigation() {
-        if screen != .home { refreshVisible() }
+        if screen != .home && screen != .mergedPersonalLibraries { refreshVisible() }
         Task { await loadLibraries() }
     }
 
@@ -236,8 +273,9 @@ final class AppModel: ObservableObject {
         switch destination {
         case .genre(let kind, _): return kind == "Movie" ? .movies : .shows
         case .originalsGenre: return .originals
-        case .home, .originals, .movies, .shows, .audiobooks, .collections, .library: return destination
-        case .personalFolder(let id, _, _), .libraryGenre(let id, _): return .library(id)
+        case .home, .originals, .movies, .shows, .audiobooks, .collections, .mergedPersonalLibraries: return destination
+        case .library(let id), .personalFolder(let id, _, _), .libraryGenre(let id, _):
+            return mergedPersonalMembers.contains { $0.id == id } ? .mergedPersonalLibraries : .library(id)
         default: return .home
         }
     }
@@ -445,14 +483,15 @@ final class AppModel: ObservableObject {
         libraryRevision = revision
         librariesPhase = .loading
         do {
-            let result: [LibraryView]
-            do { result = try await api.libraryViews(owner: owner) }
+            let views: [LibraryView]
+            do { views = try await api.libraryViews(owner: owner) }
             catch {
                 guard api.owns(owner), isTransient(error) else { throw error }
                 try await Task.sleep(nanoseconds: 2_000_000_000)
                 guard api.owns(owner) else { return }
-                result = try await api.libraryViews(owner: owner)
+                views = try await api.libraryViews(owner: owner)
             }
+            let result = await api.supportedLibraryViews(views, previouslyConfirmed: Set(audiobookLibraries.map(\.id)), owner: owner)
             guard api.owns(owner), libraryRevision == revision, !Task.isCancelled else { return }
             if let namespace = api.cacheNamespace,
                let data = AppEnvironment.current.preferences.data(forKey: "navigationLayout|" + namespace),
@@ -464,6 +503,7 @@ final class AppModel: ObservableObject {
             let availableIDs = Set(result.filter { $0.catalogKind != nil }.map(\.id))
             func removed(_ target: Screen) -> Bool {
                 switch target {
+                case .mergedPersonalLibraries: return mergedPersonalMembers.isEmpty
                 case .library(let id), .libraryGenre(let id, _), .personalFolder(let id, _, _):
                     return !availableIDs.contains(id)
                 default: return false
@@ -483,8 +523,6 @@ final class AppModel: ObservableObject {
             await refreshHome()
             await refreshContinueListening()
             await refreshLatestAudiobooks()
-            guard api.owns(owner) else { return }; await loadGenres(for: .movies)
-            guard api.owns(owner) else { return }; await loadGenres(for: .shows)
         } catch { if api.owns(owner), libraryRevision == revision, !Task.isCancelled { librariesPhase = .failed(error.localizedDescription) } }
     }
 
@@ -505,7 +543,7 @@ final class AppModel: ObservableObject {
 
     var homeDisplayPhase: LoadPhase {
         let hasContent = [heroItems, resume, nextUp, latestMovies, latestShows, collections,
-                          continueListening, latestAudiobooks].contains { !$0.isEmpty }
+                          continueListening, latestAudiobooks].contains { !$0.isEmpty } || !libraryDestinations.isEmpty
         switch homePhase {
         case .loading where hasContent: return .loaded
         case .loaded where !hasContent:
@@ -727,7 +765,7 @@ final class AppModel: ObservableObject {
     func refreshVisible() {
         if screen == .home { scheduleHomeRefresh() }
         else if screen == .details, let item = selectedItem { openDetails(item, preservePrevious: true) }
-        else if screen != .player { loadCatalog(screen, reset: true, pageSize: catalogPageSizes[screen] ?? 42) }
+        else if screen != .player && screen != .mergedPersonalLibraries { loadCatalog(screen, reset: true, pageSize: catalogPageSizes[screen] ?? 42) }
     }
 
     func loadCatalog(_ target: Screen, reset: Bool, pageSize: Int) {

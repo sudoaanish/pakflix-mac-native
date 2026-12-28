@@ -6,7 +6,17 @@ struct NavigationTab: Identifiable, Equatable {
     let name: String
 }
 
+struct PersonalLibraryGroup: Codable {
+    let name: String
+    let libraryIDs: Set<String>
+
+    func members(in libraries: [LibraryView]) -> [LibraryView] {
+        libraries.filter { $0.isPersonalMedia && libraryIDs.contains($0.id) }
+    }
+}
+
 struct NavigationLayout: Codable {
+    var personalLibraryGroup: PersonalLibraryGroup?
     var order: [String] = []
     var visibility: [String: Bool] = [:]
 
@@ -28,6 +38,7 @@ struct NavigationLayout: Codable {
 
 struct NavigationCustomizationView: View {
     @ObservedObject var model: AppModel
+    @State private var editingGroup = false
 
     var body: some View {
         let tabs = Array(model.availableNavigationTabs.dropFirst())
@@ -54,10 +65,60 @@ struct NavigationCustomizationView: View {
                 }.onMove(perform: model.moveNavigationTabs)
             }
             HStack {
+                if model.personalLibraries.count > 1 || model.personalLibraryGroup != nil {
+                    Button(model.personalLibraryGroup == nil ? "Merge Libraries…" : "Edit Merged Libraries…") {
+                        editingGroup = true
+                    }
+                }
                 Button("Reset to Default") { model.resetNavigationLayout() }
                 Spacer()
                 Button("Done") { model.customizingNavigation = false }.keyboardShortcut(.defaultAction)
             }
-        }.padding(24).frame(width: 460, height: 400)
+        }.padding(24).frame(width: 510, height: 400)
+            .sheet(isPresented: $editingGroup) {
+                PersonalLibraryGroupEditor(model: model, group: model.personalLibraryGroup)
+            }
+    }
+}
+
+
+private struct PersonalLibraryGroupEditor: View {
+    @ObservedObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var name: String
+    @State private var selected: Set<String>
+
+    init(model: AppModel, group: PersonalLibraryGroup?) {
+        self.model = model
+        _name = State(initialValue: group?.name ?? "Home Media")
+        _selected = State(initialValue: group?.libraryIDs ?? Set(model.personalLibraries.map(\.id)))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Merge Personal Media Libraries").font(.title2.bold())
+            TextField("Name", text: $name)
+            List(model.personalLibraries) { library in
+                Toggle(library.name, isOn: Binding(
+                    get: { selected.contains(library.id) },
+                    set: { if $0 { selected.insert(library.id) } else { selected.remove(library.id) } }
+                ))
+            }.frame(minHeight: 140)
+            Text("This combines the shortcuts on this Mac. Your Jellyfin libraries stay separate.")
+                .font(.caption).foregroundStyle(.secondary)
+            HStack {
+                if model.personalLibraryGroup != nil {
+                    Button("Unmerge") { model.setPersonalLibraryGroup(nil); dismiss() }
+                }
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Save") {
+                    model.setPersonalLibraryGroup(PersonalLibraryGroup(name: name, libraryIDs: selected))
+                    dismiss()
+                }.keyboardShortcut(.defaultAction)
+                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                              model.personalLibraries.filter { selected.contains($0.id) }.count < 2)
+            }
+        }.padding(24).frame(width: 460)
     }
 }

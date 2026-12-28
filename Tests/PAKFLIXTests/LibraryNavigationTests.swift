@@ -32,3 +32,88 @@ final class LibraryNavigationTests: XCTestCase {
         XCTAssertEqual(cache.load("catalog|test")?.items.map(\.kind), ["Video"])
     }
 }
+
+private final class LibraryAvailabilityFixture: SessionTransport {
+    func cancel() {}
+
+    func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+        let url = try XCTUnwrap(request.url)
+        let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+        XCTAssertEqual(query?.first(where: { $0.name == "IncludeItemTypes" })?.value, "AudioBook")
+        let parent = query?.first(where: { $0.name == "ParentId" })?.value
+        if parent == "unavailable" { throw URLError(.notConnectedToInternet) }
+        let types = parent == "audio" ? ["AudioBook"] : ["Book"]
+        let items = types.map { ["Id": $0, "Type": $0] }
+        let data = try JSONSerialization.data(withJSONObject: ["Items": items, "TotalRecordCount": items.count])
+        return (data, try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)))
+    }
+}
+
+extension LibraryNavigationTests {
+    @MainActor
+    func testOnlyAccountLibrariesWithSupportedContentBecomeDestinations() async throws {
+        let session = Session(serverUrl: "http://127.0.0.1", serverName: "Fixture", userId: UUID().uuidString,
+                              userName: "Test", accessToken: "fixture", deviceId: "fixture")
+        let api = JellyfinAPI(session: session, transportFactory: { LibraryAvailabilityFixture() })
+        defer { api.retire() }
+        let owner = try XCTUnwrap(api.context)
+        let views = [
+            LibraryView(["Id": "movies", "Name": "Movies", "CollectionType": "movies"]),
+            LibraryView(["Id": "reading", "Name": "Comics", "CollectionType": "books"]),
+            LibraryView(["Id": "audio", "Name": "Books", "CollectionType": "books"]),
+            LibraryView(["Id": "unsupported", "Name": "Music", "CollectionType": "music"]),
+            LibraryView(["Id": "unavailable", "Name": "More Audiobooks", "CollectionType": "books"])
+        ]
+        let confirmed = await api.supportedLibraryViews(views, previouslyConfirmed: [], owner: owner)
+        XCTAssertEqual(confirmed.map(\.id), ["movies", "audio"])
+        let refreshed = await api.supportedLibraryViews(views, previouslyConfirmed: ["unavailable", "removed"], owner: owner)
+        XCTAssertEqual(refreshed.map(\.id), ["movies", "audio", "unavailable"])
+
+        let model = AppModel(api: api, startBackgroundTasks: false)
+        model.libraries = confirmed
+        XCTAssertEqual(model.libraryDestinations.map(\.name), ["Movies", "Audiobooks"])
+        XCTAssertEqual(model.navigationTabs.map(\.name), ["Home", "Movies", "Audiobooks"])
+        XCTAssertEqual(model.availableNavigationTabs.dropFirst().map(\.name), ["Movies", "Audiobooks", "Originals"])
+        model.setNavigationTab("library|audio", visible: false)
+        defer { model.resetNavigationLayout() }
+        XCTAssertEqual(model.navigationTabs.map(\.name), ["Home", "Movies"])
+        XCTAssertEqual(model.availableNavigationTabs.dropFirst().map(\.name), ["Movies", "Audiobooks", "Originals"])
+        XCTAssertEqual(model.libraryDestinations.map(\.name), ["Movies", "Audiobooks"])
+    }
+}
+
+extension LibraryNavigationTests {
+    @MainActor
+    func testPersonalLibraryMergeIsLocalAndUsesAvailableMembers() throws {
+        let session = Session(serverUrl: "http://127.0.0.1", serverName: "Fixture", userId: UUID().uuidString,
+                              userName: "Test", accessToken: "fixture", deviceId: "fixture")
+        let api = JellyfinAPI(session: session)
+        let model = AppModel(api: api, startBackgroundTasks: false)
+        defer { model.resetNavigationLayout(); api.retire() }
+        let movies = LibraryView(["Id": "movies", "Name": "Movies", "CollectionType": "movies"])
+        let media = LibraryView(["Id": "media", "Name": "Home Media", "CollectionType": "homevideos"])
+        let photos = LibraryView(["Id": "photos", "Name": "Home Videos & Photos", "CollectionType": "photos"])
+        model.libraries = [movies, media, photos]
+        model.setPersonalLibraryGroup(PersonalLibraryGroup(name: " Personal ", libraryIDs: [media.id, photos.id, movies.id]))
+
+        XCTAssertEqual(model.libraryDestinations.map(\.name), ["Movies", "Personal"])
+        XCTAssertEqual(model.navigationTabs.map(\.name), ["Home", "Movies", "Personal"])
+        XCTAssertEqual(model.mergedPersonalMembers.map(\.id), [media.id, photos.id])
+        XCTAssertEqual(model.libraries.count, 3)
+        model.screen = .personalFolder(libraryID: photos.id, folderID: "album", name: "Album")
+        XCTAssertEqual(model.navigationSection, .mergedPersonalLibraries)
+
+        let key = try XCTUnwrap(api.cacheNamespace)
+        let data = try XCTUnwrap(AppEnvironment.current.preferences.data(forKey: "navigationLayout|" + key))
+        let layout = try JSONDecoder().decode(NavigationLayout.self, from: data)
+        XCTAssertEqual(layout.personalLibraryGroup?.libraryIDs, [media.id, photos.id])
+        let prior = try JSONDecoder().decode(NavigationLayout.self, from: Data(#"{"order":[],"visibility":{}}"#.utf8))
+        XCTAssertNil(prior.personalLibraryGroup)
+
+        model.libraries = [movies, media]
+        XCTAssertEqual(model.libraryDestinations.map(\.name), ["Movies", "Home Media"])
+        model.libraries = [movies, media, photos]
+        model.setPersonalLibraryGroup(nil)
+        XCTAssertEqual(model.navigationTabs.map(\.name), ["Home", "Movies", "Home Media", "Home Videos & Photos"])
+    }
+}

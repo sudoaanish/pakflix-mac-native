@@ -16,6 +16,15 @@ final class ContentAndSubtitleTests: XCTestCase {
         XCTAssertTrue(restored.hasBackdrop); XCTAssertTrue(restored.hasLogo)
         XCTAssertEqual(restored.childCount,10); XCTAssertEqual(restored.unplayedCount,7)
     }
+    func testWideArtworkPrefersJellyfinThumbAndKeepsFallbacks() {
+        let wide = MediaItem(["Id": "movie", "Type": "Movie", "ImageTags": ["Thumb": "thumb", "Primary": "poster"],
+                              "BackdropImageTags": ["backdrop"]])
+        XCTAssertEqual(wide.wideArtworkOrder, ["Thumb", "Backdrop", "Primary"])
+        let inherited = MediaItem(["Id": "movie", "Type": "Movie", "ParentThumbItemId": "parent"])
+        XCTAssertEqual(inherited.wideArtworkOrder, ["Thumb", "Primary"])
+        XCTAssertEqual(MediaItem(["Id": "movie", "Type": "Movie"]).wideArtworkOrder, ["Primary"])
+    }
+
     func testGuestStarsAreNotCrewAndChapterIndicesSurviveCache() {
         let episode = MediaItem(["Id":"e","Type":"Episode","People":[["Id":"a","Type":"Actor"],["Id":"g","Type":"GuestStar"],["Id":"w","Type":"Writer"]],"Chapters":[["Name":"One","StartPositionTicks":0],["Name":"Two","StartPositionTicks":85080000]]])
         XCTAssertEqual(episode.guestStars.map(\.id),["g"]); XCTAssertEqual(episode.crew.map(\.id),["w"])

@@ -49,9 +49,7 @@ struct PersonalMediaView: View {
                             VStack(alignment: .leading, spacing: 8) {
                                 Color.clear.aspectRatio(4 / 3.0, contentMode: .fit).overlay {
                                     if isFolder(item) {
-                                        RoundedRectangle(cornerRadius: 12).fill(Brand.surface).overlay {
-                                            Image(systemName: "folder.fill").font(.system(size: 38)).foregroundStyle(.secondary)
-                                        }
+                                        PersonalFolderArtwork(api: model.api, folder: item)
                                     } else {
                                         ArtworkView(api: model.api, item: item, type: item.ownExtraArtwork.first ?? "Primary", width: 512)
                                             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -105,6 +103,71 @@ struct PersonalMediaView: View {
     }
 
     private func load(reset: Bool) { model.loadCatalog(target, reset: reset, pageSize: 42) }
+}
+
+struct MergedPersonalLibrariesView: View {
+    @ObservedObject var model: AppModel
+    @FocusState private var focusedID: String?
+    private let key = "merged-personal"
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                Text(model.personalLibraryGroup?.name ?? "Home Media").font(Brand.page)
+                    .accessibilityAddTraits(.isHeader)
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 184), spacing: 18)], alignment: .leading, spacing: 22) {
+                    ForEach(model.mergedPersonalMembers) { library in
+                        Button {
+                            model.focusBookmarks[key] = library.id
+                            model.show(.library(library.id))
+                        } label: {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Color.clear.aspectRatio(4 / 3.0, contentMode: .fit).overlay {
+                                    PersonalFolderArtwork(api: model.api, folder: MediaItem([
+                                        "Id": library.id, "Name": library.name, "Type": "Folder"
+                                    ]))
+                                }.clipShape(RoundedRectangle(cornerRadius: 12))
+                                    .overlay {
+                                        RoundedRectangle(cornerRadius: 12)
+                                            .strokeBorder(focusedID == library.id ? Brand.green : .clear, lineWidth: 2)
+                                    }
+                                Text(library.name).font(.headline)
+                            }
+                        }.buttonStyle(QuietButtonStyle()).focusable().focused($focusedID, equals: library.id)
+                    }
+                }
+            }.padding(26).background(ScrollBookmark(model: model, key: key))
+        }.task { focusedID = model.focusBookmarks[key] }
+    }
+}
+
+private struct PersonalFolderArtwork: View {
+    let api: JellyfinAPI
+    let folder: MediaItem
+    @State private var representative: MediaItem?
+    @State private var needsRepresentative = false
+
+    var body: some View {
+        let artwork = representative ?? folder
+        let types = artwork.ownExtraArtwork
+        ArtworkView(api: api, item: artwork, type: types.first ?? "Primary", width: 512,
+                    onArtworkUnavailable: { if representative == nil { needsRepresentative = true } },
+                    fallbackTypes: Array(types.dropFirst()), placeholderSymbol: "folder.fill")
+            .frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
+            .task(id: "\(api.context?.id.uuidString ?? "")|\(folder.id)|\(needsRepresentative)") {
+                guard needsRepresentative, representative == nil, let owner = api.context else { return }
+                let key = api.catalogCacheKey(kind: "Photo,Video", start: 0, limit: 8, parentID: folder.id, sort: "SortName")
+                let page: PagedItems?
+                if let cached = api.cachedPage(key) { page = cached }
+                else {
+                    page = try? await api.catalog(kind: "Photo,Video", start: 0, limit: 8,
+                                                  parentID: folder.id, sort: "SortName", owner: owner)
+                }
+                guard api.owns(owner), !Task.isCancelled else { return }
+                representative = page?.items.first { !$0.ownExtraArtwork.isEmpty }
+                    ?? page?.items.first { $0.kind == "Photo" }
+            }
+    }
 }
 
 private struct PersonalPhotoViewer: View {

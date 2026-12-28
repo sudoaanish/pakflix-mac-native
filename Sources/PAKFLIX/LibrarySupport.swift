@@ -173,7 +173,7 @@ final class MetadataCache {
     }
 
     private func cacheItems(_ items: [MediaItem], key: String) -> [MediaItem] {
-        key.hasPrefix("personal|") ? items : uniqueItems(items, includeAudiobooks: true)
+        (key.hasPrefix("personal|") || key.hasPrefix("catalog|Photo,Video|")) ? items : uniqueItems(items, includeAudiobooks: true)
     }
 
     func loadItem(_ id: String) -> MediaItem? { load("detail|\(id)")?.items.first }
@@ -270,18 +270,36 @@ struct ArtworkView: View {
     var localCover: URL? = nil
     var onImage: ((CGImage) -> Void)? = nil
     var onArtworkUnavailable: (() -> Void)? = nil
+    var fallbackTypes: [String] = []
+    var placeholderSymbol: String? = nil
+    var silentPlaceholder = false
+    var fitPortraitArtwork = false
+    var onArtworkType: ((String) -> Void)? = nil
     @State private var image: NSImage?
     private var bucket: Int { [128, 256, 512, 768, 1024, 1536, 1920, 2560].first { $0 >= width } ?? 2560 }
-    private var revision: String { (type == "Logo" ? item?.logoTag : type == "Backdrop" ? item?.backdropTag : item?.imageTag) ?? "" }
+    private var revision: String { (type == "Logo" ? item?.logoTag : type == "Backdrop" ? item?.backdropTag : type == "Thumb" ? item?.thumbTag : item?.imageTag) ?? "" }
     private var mode: ArtworkContentMode { contentMode ?? (type == "Logo" ? .fit : .fill) }
     private var localCoverRevision: Date? {
         try? localCover?.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
     }
+    private var taskKey: String {
+        let identity = item?.id ?? userID ?? personID ?? ""
+        let tags = ownArtworkOnly || !fallbackTypes.isEmpty
+            ? [item?.imageTag, item?.thumbTag, item?.backdropTag].compactMap { $0 }.joined(separator: "|") : ""
+        let localRevision = localCoverRevision?.timeIntervalSinceReferenceDate ?? 0
+        return [api.context?.id.uuidString ?? "", identity, type, String(bucket), revision,
+                coverOverride?.absoluteString ?? "", String(localRevision), String(ownArtworkOnly),
+                fallbackTypes.joined(separator: ","), tags].joined(separator: "|")
+    }
+
     var body: some View {
         Group {
             if let image {
-                if mode == .fit { Image(nsImage: image).resizable().scaledToFit() }
+                if mode == .fit || (fitPortraitArtwork && image.size.height > image.size.width) { Image(nsImage: image).resizable().scaledToFit() }
                 else { Image(nsImage: image).resizable().scaledToFill() }
+            } else if silentPlaceholder { Color.clear }
+            else if let placeholderSymbol {
+                Brand.surface.overlay { Image(systemName: placeholderSymbol).font(.system(size: 38)).foregroundStyle(.secondary) }
             } else if type == "Logo" { Text(item?.name ?? "").font(.system(size: 30, weight: .bold)).lineLimit(2) }
             else {
                 Brand.surface.overlay {
@@ -291,9 +309,9 @@ struct ArtworkView: View {
             }
         }
         .accessibilityHidden(true)
-        .task(id: "\(api.context?.id.uuidString ?? "")|\(item?.id ?? userID ?? personID ?? "")|\(type)|\(bucket)|\(revision)|\(coverOverride?.absoluteString ?? "")|\(localCoverRevision?.timeIntervalSinceReferenceDate ?? 0)|\(ownArtworkOnly)|\(ownArtworkOnly ? item?.thumbTag ?? "" : "")|\(ownArtworkOnly ? item?.backdropTag ?? "" : "")") {
+        .task(id: taskKey) {
             guard let owner = api.context, api.owns(owner), let namespace = api.cacheNamespace else { image = nil; return }
-            if ownArtworkOnly || item?.isAudiobook == true { image = nil }
+            if ownArtworkOnly || item?.isAudiobook == true || !fallbackTypes.isEmpty || placeholderSymbol != nil || silentPlaceholder { image = nil }
             if let localCover, let cover = NSImage(contentsOf: localCover),
                let cg = cover.cgImage(forProposedRect: nil, context: nil, hints: nil) {
                 image = cover
@@ -312,7 +330,7 @@ struct ArtworkView: View {
             if let item, item.isAudiobook {
                 types = ["Primary"] + item.ownExtraArtwork.filter { $0 != "Primary" }
             } else {
-                types = ownArtworkOnly ? item?.ownExtraArtwork ?? [] : [type]
+                types = ownArtworkOnly ? item?.ownExtraArtwork ?? [] : [type] + fallbackTypes
             }
             for candidate in types {
                 guard api.owns(owner), !Task.isCancelled else { return }
@@ -324,7 +342,7 @@ struct ArtworkView: View {
                     return DecodedArtwork(image: cg)
                 }.value
                 guard api.owns(owner), !Task.isCancelled else { return }
-                if let decoded { image = NSImage(cgImage: decoded.image, size: .zero); onImage?(decoded.image); return }
+                if let decoded { image = NSImage(cgImage: decoded.image, size: .zero); onImage?(decoded.image); onArtworkType?(candidate); return }
             }
             if api.owns(owner), !Task.isCancelled { onArtworkUnavailable?() }
         }

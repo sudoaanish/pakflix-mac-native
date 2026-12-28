@@ -185,6 +185,27 @@ final class JellyfinAPI {
         }
     }
 
+    func supportedLibraryViews(_ views: [LibraryView], previouslyConfirmed: Set<String>,
+                               owner: SessionContext) async -> [LibraryView] {
+        await withTaskGroup(of: String?.self) { group in
+            for library in views where library.isAudiobookLibrary {
+                group.addTask { @MainActor in
+                    do {
+                        let page = try await self.catalog(kind: "AudioBook", start: 0, limit: 1,
+                                                          parentID: library.id, owner: owner)
+                        return page.items.contains(where: \.isAudiobook) ? library.id : nil
+                    } catch {
+                        // A temporary probe failure should preserve an already verified library.
+                        return previouslyConfirmed.contains(library.id) ? library.id : nil
+                    }
+                }
+            }
+            var confirmed = Set<String>()
+            for await id in group { if let id { confirmed.insert(id) } }
+            return views.filter { $0.isAudiobookLibrary ? confirmed.contains($0.id) : $0.catalogKind != nil || $0.kind.lowercased() == "boxsets" }
+        }
+    }
+
     func catalog(kind: String, start: Int, limit: Int, parentID: String? = nil, genre: String? = nil, tag: String? = nil, search: String? = nil, sort: String = "DateCreated", sortOrder: String? = nil, recursive: Bool = true, owner: SessionContext? = nil) async throws -> PagedItems {
         var parts = URLComponents()
         parts.queryItems = [
