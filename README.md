@@ -4,7 +4,7 @@
 
 **A native Jellyfin client for macOS.**
 
-Direct Play movies and TV, hear multichannel sound through AVFoundation, and keep listening to audiobooks while you browse your Jellyfin library.
+Direct Play movies and TV with multichannel audio, revisit home videos and photos, and keep listening to audiobooks while you browse your Jellyfin library.
 
 <a href="https://github.com/sudoaanish/pakflix-mac-native/releases/latest"><img src="https://img.shields.io/github/v/release/sudoaanish/pakflix-mac-native?style=for-the-badge&amp;label=Download&amp;color=287C12&amp;logo=github" alt="Download the latest release" /></a>
 <a href="#install"><img src="https://img.shields.io/badge/macOS-26%2B-30343B?style=for-the-badge&amp;logo=apple&amp;logoColor=white" alt="macOS 26 or later" /></a>
@@ -31,9 +31,15 @@ Open **Playback Diagnostics** to see Direct Play or transcoding, the active deco
 
 Find books by author or series, browse square covers, and start from **Continue Listening**. See the current chapter and time left at your chosen speed. Use smart rewind after a long pause, save bookmarks with notes, or stop at the end of a chapter with the sleep timer.
 
-Go back to browsing while the book keeps playing. The listening strip, menu bar player, and floating mini-player keep controls within reach.
+Go back to browsing while the book keeps playing. The listening strip, menu bar player, and floating mini-player keep controls within reach. For compatible audiobooks, turn on **Sound-Reactive Lighting** or **Narration Leveling** in Listening Settings.
 
 ![The audiobook player with a square cover, ambient lighting, and named chapters](docs/images/audiobook-player.jpg)
+
+### Home videos, photos, and your library tabs
+
+Open a Jellyfin Home Videos & Photos library to browse folders, play videos, or step through photos with the arrow keys.
+
+Choose **View → Customize Navigation Bar…** to reorder or hide tabs. Home stays first, followed by Collections when available and your supported libraries. Originals is available as an optional tab. PAKFLIX remembers your layout for each Jellyfin account on this Mac.
 
 ### Find your next watch
 

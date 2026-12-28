@@ -17,6 +17,15 @@ final class PlayerHost: ObservableObject {
     @Published private(set) var embeddedChapters: [MediaChapter] = []
     private var didReadAudioChapters = false
     private var nativeAudio: AudiobookAVPlayer?
+    @Published private(set) var audiobookAudioLevels: AudiobookAudioLevels?
+    private var audiobookLighting = false
+    private var audiobookLeveling = false
+    func configureAudiobookEffects(lighting: Bool, leveling: Bool) {
+        audiobookLighting = lighting
+        audiobookLeveling = leveling
+        if audioStarted { nativeAudio?.configureEffects(lighting: lighting, leveling: leveling) }
+    }
+
     var usesNativeAudiobook: Bool { nativeAudio != nil }
     var embeddedAudiobookDescription: String? { nativeAudio?.summary ?? (nativeAudio == nil ? view.audiobookDescription : nil) }
     var playbackStarted: Bool { usesNativeAudiobook || view.audioOnly ? audioStarted : firstFrame }
@@ -143,6 +152,7 @@ final class PlayerHost: ObservableObject {
     private func stopNativeAudiobook() {
         nativeAudio?.stop()
         nativeAudio = nil
+        audiobookAudioLevels = nil
     }
 
     private func refreshAudiobook(_ audio: AudiobookAVPlayer) {
@@ -157,8 +167,15 @@ final class PlayerHost: ObservableObject {
         if playing && audio.seekTarget == nil && opened && !audioStarted {
             audioStarted = true
             audio.loadMetadata()
+            audio.configureEffects(lighting: audiobookLighting, leveling: audiobookLeveling)
         }
         if embeddedChapters != audio.chapters { embeddedChapters = audio.chapters }
+        if playing, audiobookLighting, let levels = audio.audioLevels {
+            let previous = audiobookAudioLevels ?? levels
+            let smoothed = AudiobookAudioLevels(left: previous.left * 0.72 + levels.left * 0.28,
+                                                right: previous.right * 0.72 + levels.right * 0.28)
+            if audiobookAudioLevels != smoothed { audiobookAudioLevels = smoothed }
+        }
         if isPlaying != playing { isPlaying = playing }
         if mediaOpened != opened { mediaOpened = opened }
         if isPaused == audio.wantsPlayback { isPaused = !audio.wantsPlayback }

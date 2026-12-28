@@ -72,9 +72,12 @@ extension AppModel {
     }
     func setAudiobookSort(_ sort: CatalogSort) {
         listeningDefaults.set(sort.rawValue, forKey: listeningKey("sort"))
-        catalogs[.audiobooks] = CatalogBucket()
+        let active = isAudiobookCatalog(screen) ? screen : .audiobooks
+        for target in Array(catalogs.keys) where isAudiobookCatalog(target) && target != active {
+            catalogs[target] = nil
+        }
         audiobookRevision += 1
-        loadCatalog(.audiobooks, reset: true, pageSize: 42)
+        loadCatalog(active, reset: true, pageSize: 42)
     }
     var activeAudiobook: MediaItem? {
         guard let item = currentChoice?.item ?? requestedItem, item.isAudiobook else { return nil }
@@ -132,11 +135,32 @@ extension AppModel {
         listeningDefaults.set(enabled, forKey: listeningKey("menuBarPlayer"))
         audiobookRevision += 1
     }
+    var audiobookReactiveLighting: Bool { listeningDefaults.bool(forKey: listeningKey("reactiveLighting")) }
+    var audiobookNarrationLeveling: Bool { listeningDefaults.bool(forKey: listeningKey("narrationLeveling")) }
+
+    func setAudiobookReactiveLighting(_ enabled: Bool) {
+        listeningDefaults.set(enabled, forKey: listeningKey("reactiveLighting"))
+        updateAudiobookEffects()
+        audiobookRevision += 1
+    }
+
+    func setAudiobookNarrationLeveling(_ enabled: Bool) {
+        listeningDefaults.set(enabled, forKey: listeningKey("narrationLeveling"))
+        updateAudiobookEffects()
+        audiobookRevision += 1
+    }
+
+    func updateAudiobookEffects() {
+        player.configureAudiobookEffects(lighting: audiobookReactiveLighting && audiobookMotion && !reduceMotion,
+                                          leveling: audiobookNarrationLeveling)
+    }
+
     var audiobookMotion: Bool {
         listeningDefaults.object(forKey: listeningKey("motion")) as? Bool ?? true
     }
     func setAudiobookMotion(_ value: Bool) {
         listeningDefaults.set(value, forKey: listeningKey("motion"))
+        updateAudiobookEffects()
         audiobookRevision += 1
     }
     func audiobookSkip(backward: Bool) {

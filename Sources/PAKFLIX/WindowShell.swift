@@ -3,14 +3,20 @@ import Combine
 import SwiftUI
 
 @MainActor
-final class AppCommandRouter: NSObject, NSMenuItemValidation {
+final class AppCommandRouter: NSObject, NSMenuItemValidation, NSMenuDelegate {
     let model: AppModel
     weak var window: NSWindow?
     weak var audiobookControls: AudiobookMacControls?
     private let releaseUpdater = ReleaseUpdater()
+    private weak var destinationsMenu: NSMenu?
     let preview: HoverPreview
     init(model: AppModel, preview: HoverPreview) { self.model = model; self.preview = preview }
-    @objc func destination(_ sender: NSMenuItem) { preview.dismiss(); if model.navigationTabs.indices.contains(sender.tag) { model.show(model.navigationTabs[sender.tag].screen) } }
+    @objc func destination(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String,
+              let tab = model.navigationTabs.first(where: { $0.id == id }) else { return }
+        preview.dismiss()
+        model.show(tab.screen)
+    }
     @objc func search(_ sender: Any?) { preview.dismiss(); model.searchFocusPending = true; model.show(.search); model.searchFocusGeneration += 1 }
     @objc func back(_ sender: Any?) { preview.dismiss(); model.back() }
     @objc func fullscreen(_ sender: Any?) { window?.toggleFullScreen(nil) }
@@ -18,7 +24,20 @@ final class AppCommandRouter: NSObject, NSMenuItemValidation {
     @objc func rewind(_ sender: Any?) { if model.activeAudiobook != nil { model.audiobookSkip(backward: true) } else { model.player.seekBy(-10) } }
     @objc func forward(_ sender: Any?) { if model.activeAudiobook != nil { model.audiobookSkip(backward: false) } else { model.player.seekBy(10) } }
     @objc func floatingAudiobook(_ sender: Any?) { audiobookControls?.showFloatingPlayer() }
-    @objc func refresh(_ sender: Any?) { model.refreshVisible() }
+    @objc func refresh(_ sender: Any?) { model.refreshNavigation() }
+    @objc func customizeNavigation(_ sender: Any?) { preview.dismiss(); model.customizingNavigation = true }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        guard menu === destinationsMenu else { return }
+        menu.removeAllItems()
+        for (index, tab) in model.navigationTabs.enumerated() {
+            let item = NSMenuItem(title: tab.name, action: #selector(destination(_:)), keyEquivalent: index < 9 ? String(index + 1) : "")
+            item.target = self
+            item.representedObject = tab.id
+            item.state = model.isSelectedTab(tab.screen) ? .on : .off
+            menu.addItem(item)
+        }
+    }
     @objc func showAbout(_ sender: Any?) {
         let credits = NSMutableAttributedString(string: "Developed by Aanish Farrukh (")
         credits.append(NSAttributedString(string: "sudoaanish", attributes: [
@@ -37,13 +56,15 @@ final class AppCommandRouter: NSObject, NSMenuItemValidation {
 
     @objc func help(_ sender: Any?) {
         let alert = NSAlert(); alert.messageText = "Welcome to PAKFLIX"
-        alert.informativeText = "Command-F searches your library. Command-1 through Command-5 switch available sections. Click video to play or pause; double-click it for fullscreen. Space plays or pauses, and arrow keys seek ten seconds. Escape closes a preview, exits fullscreen, or returns to browsing."
+        alert.informativeText = "Command-F searches your library. The Go To menu lists navigation shortcuts. Click video to play or pause; double-click it for fullscreen. Space plays or pauses, and arrow keys seek ten seconds. Escape closes a preview, exits fullscreen, or returns to browsing."
         if let window { alert.beginSheetModal(for: window) }
     }
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         if item.action == #selector(floatingAudiobook(_:)) { return model.activeAudiobook != nil }
         if [#selector(toggle(_:)), #selector(rewind(_:)), #selector(forward(_:))].contains(item.action) { return (model.screen == .player || model.activeAudiobook != nil) && model.player.mediaOpened && !model.playbackLoading }
-        if item.action == #selector(destination(_:)), item.tag == 4 { return model.session != nil && model.screen != .player && !model.audiobookLibraries.isEmpty }; if item.action == #selector(destination(_:)) || item.action == #selector(search(_:)) { return model.session != nil && model.screen != .player }
+        if item.action == #selector(destination(_:)) || item.action == #selector(search(_:)) || item.action == #selector(customizeNavigation(_:)) {
+            return model.session != nil && model.screen != .player
+        }
         return true
     }
     func installMenus() {
@@ -68,7 +89,11 @@ final class AppCommandRouter: NSObject, NSMenuItemValidation {
         command(view, "Search", #selector(search(_:)), "f")
         command(view, "Refresh", #selector(refresh(_:)), "r")
         view.addItem(.separator())
-        for (i, name) in ["Home", "Originals", "Movies", "TV Shows", "Audiobooks"].enumerated() { command(view, name, #selector(destination(_:)), String(i + 1)).tag = i }
+        command(view, "Customize Navigation Bar…", #selector(customizeNavigation(_:)))
+        let destinations = NSMenu(title: "Go To")
+        destinations.delegate = self
+        destinationsMenu = destinations
+        view.addItem(withTitle: "Go To", action: nil, keyEquivalent: "").submenu = destinations
         view.addItem(.separator()); command(view, "Enter Full Screen", #selector(fullscreen(_:)), "f", modifiers: [.control, .command])
         let playback = section("Playback")
         command(playback, "Play / Pause", #selector(toggle(_:)), " ", modifiers: [])
@@ -90,15 +115,40 @@ struct FloatingNavigation: View {
     let router: AppCommandRouter
     let width: CGFloat
     var body: some View {
-        GlassGroup { ZStack {
-            HStack {
-                ToolbarBrand(model:model,router:router).padding(.horizontal,12).frame(height:52).modifier(FloatingSurface())
-                Spacer()
-                ToolbarAccount(model:model,router:router).padding(.horizontal,10).frame(height:52).modifier(FloatingSurface())
+        GlassGroup {
+            NavigationToolbarLayout(spacing: 12) {
+                ToolbarBrand(model: model, router: router)
+                    .padding(.horizontal, 12).frame(height: 52).modifier(FloatingSurface())
+                ToolbarNavigation(model: model)
+                    .padding(.horizontal, 16).frame(height: 52).modifier(FloatingSurface())
+                ToolbarAccount(model: model, router: router)
+                    .padding(.horizontal, 10).frame(height: 52).modifier(FloatingSurface())
             }
-            ToolbarNavigation(model:model,compact:width < 940)
-                .padding(.horizontal,16).frame(height:52).modifier(FloatingSurface())
-        } }.padding(.horizontal,width < 940 ? 20 : 32).padding(.vertical,10).frame(height:72)
+        }.padding(.horizontal, width < 940 ? 20 : 32).padding(.vertical, 10).frame(height: 72)
+    }
+}
+
+private struct NavigationToolbarLayout: Layout {
+    let spacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+        return CGSize(width: proposal.width ?? sizes.reduce(2 * spacing) { $0 + $1.width },
+                      height: sizes.map(\.height).max() ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count == 3 else { return }
+        let leadingWidth = subviews[0].sizeThatFits(.unspecified).width
+        let trailingWidth = subviews[2].sizeThatFits(.unspecified).width
+        let left = bounds.minX + leadingWidth + spacing
+        let right = bounds.maxX - trailingWidth - spacing
+        let available = ProposedViewSize(width: max(0, right - left), height: bounds.height)
+        let navigationWidth = subviews[1].sizeThatFits(available).width
+        let origin = max(left, min(bounds.midX - navigationWidth / 2, right - navigationWidth))
+        subviews[0].place(at: CGPoint(x: bounds.minX, y: bounds.midY), anchor: .leading, proposal: .unspecified)
+        subviews[1].place(at: CGPoint(x: origin, y: bounds.midY), anchor: .leading, proposal: available)
+        subviews[2].place(at: CGPoint(x: bounds.maxX, y: bounds.midY), anchor: .trailing, proposal: .unspecified)
     }
 }
 
@@ -115,28 +165,41 @@ private struct ToolbarBrand: View {
 }
 private struct ToolbarNavigation: View {
     @ObservedObject var model: AppModel
-    let compact: Bool
-    private var tabs: [(screen: Screen, name: String)] { model.navigationTabs }
+    private var tabs: [NavigationTab] { model.navigationTabs }
     var body: some View {
-        Group {
-            if compact {
-                Menu {
-                    ForEach(tabs.indices, id: \.self) { i in Button(tabs[i].name) { model.show(tabs[i].screen) } }
-                } label: { Text(tabs.first { model.isSelectedTab($0.screen) }?.name ?? "Home").font(.system(size: 14, weight: .semibold)) }
-                .menuStyle(.borderlessButton).frame(width: 155)
-            } else {
-                HStack(spacing: 5) {
-                    ForEach(tabs.indices, id: \.self) { i in
-                        Button { model.show(tabs[i].screen) } label: {
-                            Text(tabs[i].name).font(.system(size: 13, weight: .semibold)).padding(.horizontal, 10).frame(height: 36)
-                                .background(Capsule().fill(model.isSelectedTab(tabs[i].screen) ? Color.white.opacity(0.13) : .clear))
-                                .overlay(alignment: .bottom) { if model.isSelectedTab(tabs[i].screen) { Capsule().fill(Brand.green).frame(width: 18, height: 2) } }
-                        }.buttonStyle(QuietButtonStyle()).help("\(tabs[i].name) (⌘\(i + 1))")
-                    }
-                }
-            }
-        }.fixedSize().frame(height:44)
+        ViewThatFits(in: .horizontal) {
+            tabStrip
+            compactMenu(title: tabs.first { model.isSelectedTab($0.screen) }?.name ?? "More")
+            compactMenu(title: "More")
+        }.frame(height: 44)
+    }
 
+    private func compactMenu(title: String) -> some View {
+        Menu {
+            ForEach(tabs) { tab in
+                Button(tab.name) { model.show(tab.screen) }
+            }
+        } label: {
+            Text(title)
+                .font(.system(size: 14, weight: .semibold)).lineLimit(1)
+        }
+        .menuStyle(.borderlessButton).fixedSize(horizontal: true, vertical: false)
+    }
+
+    private var tabStrip: some View {
+        HStack(spacing: 5) {
+            ForEach(tabs) { tab in
+                Button { model.show(tab.screen) } label: {
+                    let selected = model.isSelectedTab(tab.screen)
+                    Text(tab.name).font(.system(size: 13, weight: .semibold))
+                        .padding(.horizontal, 10).frame(height: 36)
+                        .background(Capsule().fill(selected ? Color.white.opacity(0.13) : .clear))
+                        .overlay(alignment: .bottom) {
+                            if selected { Capsule().fill(Brand.green).frame(width: 18, height: 2) }
+                        }
+                }.buttonStyle(QuietButtonStyle()).help(tab.name)
+            }
+        }.fixedSize()
     }
 }
 private struct ToolbarAccount: View {

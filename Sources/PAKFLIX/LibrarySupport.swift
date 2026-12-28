@@ -90,6 +90,16 @@ struct LibraryView: Identifiable, Hashable {
     let name: String
     let kind: String
     var isAudiobookLibrary: Bool { kind.lowercased() == "books" }
+    var isPersonalMedia: Bool { ["homevideos", "photos"].contains(kind.lowercased()) }
+    var catalogKind: String? {
+        switch kind.lowercased() {
+        case "movies": return "Movie"
+        case "tvshows": return "Series"
+        case "books": return "AudioBook"
+        case "homevideos", "photos": return "Folder,PhotoAlbum,Photo,Video"
+        default: return nil
+        }
+    }
     init(_ json: [String: Any]) {
         id = json["Id"] as? String ?? ""
         name = json["Name"] as? String ?? ""
@@ -151,15 +161,19 @@ final class MetadataCache {
         guard let data = try? Data(contentsOf: file),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
         guard let raw = json["Items"] as? [[String: Any]], let items = try? raw.map(ValidatedPayload.media) else { return nil }
-        return PagedItems(items: uniqueItems(items, includeAudiobooks: true), total: json["Total"] as? Int ?? raw.count, returned: json["Returned"] as? Int ?? raw.count)
+        return PagedItems(items: cacheItems(items, key: key), total: json["Total"] as? Int ?? raw.count, returned: json["Returned"] as? Int ?? raw.count)
     }
 
     func save(_ page: PagedItems, key: String) {
         let file = folder.appendingPathComponent(digest(key)).appendingPathExtension("json")
-        let json: [String: Any] = ["Items": uniqueItems(page.items, includeAudiobooks: true).map(\.cacheJSON), "Total": page.total, "Returned": page.returned]
+        let json: [String: Any] = ["Items": cacheItems(page.items, key: key).map(\.cacheJSON), "Total": page.total, "Returned": page.returned]
         guard let data = try? JSONSerialization.data(withJSONObject: json) else { return }
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try? data.write(to: file, options: .atomic)
+    }
+
+    private func cacheItems(_ items: [MediaItem], key: String) -> [MediaItem] {
+        key.hasPrefix("personal|") ? items : uniqueItems(items, includeAudiobooks: true)
     }
 
     func loadItem(_ id: String) -> MediaItem? { load("detail|\(id)")?.items.first }
@@ -255,6 +269,7 @@ struct ArtworkView: View {
     var coverOverride: URL? = nil
     var localCover: URL? = nil
     var onImage: ((CGImage) -> Void)? = nil
+    var onArtworkUnavailable: (() -> Void)? = nil
     @State private var image: NSImage?
     private var bucket: Int { [128, 256, 512, 768, 1024, 1536, 1920, 2560].first { $0 >= width } ?? 2560 }
     private var revision: String { (type == "Logo" ? item?.logoTag : type == "Backdrop" ? item?.backdropTag : item?.imageTag) ?? "" }
@@ -311,6 +326,7 @@ struct ArtworkView: View {
                 guard api.owns(owner), !Task.isCancelled else { return }
                 if let decoded { image = NSImage(cgImage: decoded.image, size: .zero); onImage?(decoded.image); return }
             }
+            if api.owns(owner), !Task.isCancelled { onArtworkUnavailable?() }
         }
     }
 }

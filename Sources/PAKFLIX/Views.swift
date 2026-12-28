@@ -20,6 +20,11 @@ struct RootView: View {
                         switch model.screen {
                         case .home: HomeView(model: model)
                         case .originals, .movies, .shows, .genre, .originalsGenre, .audiobooks: CatalogView(model: model, target: model.screen)
+                        case .library, .libraryGenre, .personalFolder:
+                            if model.library(for: model.screen)?.isPersonalMedia == true {
+                                PersonalMediaView(model: model, target: model.screen).id(model.screen)
+                            } else { CatalogView(model: model, target: model.screen).id(model.screen) }
+                        case .collections: CatalogView(model: model, target: .collections)
                         case .search: SearchView(model: model)
                         case .details:
                             if let item = model.selectedItem, item.isAudiobook {
@@ -59,6 +64,7 @@ struct RootView: View {
         }
         .environmentObject(preview).modifier(NoNativeFocusRing()).preferredColorScheme(.dark).font(Brand.body)
         .frame(minWidth: 760, minHeight: 440)
+        .sheet(isPresented: $model.customizingNavigation) { NavigationCustomizationView(model: model) }
         .onChange(of: model.screen) { _ in preview.dismiss() }
         .onChange(of: model.sessionGeneration) { _ in preview.dismiss(); preview.anchors = [:]; preview.items = [:]; preview.sessionGeneration = model.sessionGeneration; model.previewOpen = false }
         .onChange(of: preview.item) { model.previewOpen = $0 != nil }
@@ -88,6 +94,13 @@ struct RootView: View {
                             model.updateSearch(model.searchTerm + characters); return nil
                         }
                     }
+                }
+                let modifiers = event.modifierFlags.intersection([.command, .option, .shift, .control])
+                if modifiers == .command,
+                   let digit = event.charactersIgnoringModifiers.flatMap(Int.init),
+                   (1...9).contains(digit), let tab = model.navigationTabs[safe: digit - 1] {
+                    model.show(tab.screen)
+                    return nil
                 }
                 if event.keyCode == 48 { input.keyboard = true }
                 preview.pointerInput = false
@@ -549,7 +562,11 @@ private struct GenreRail: View {
     let kind: String
     let name: String
     var inset: CGFloat? = nil
-    private var target: Screen { kind == "Original" ? .originalsGenre(name) : .genre(kind, name) }
+    var parentID: String? = nil
+    private var target: Screen {
+        if let parentID { return .libraryGenre(libraryID: parentID, name: name) }
+        return kind == "Original" ? .originalsGenre(name) : .genre(kind, name)
+    }
     private var bucket: CatalogBucket { model.catalogs[target] ?? CatalogBucket() }
     @Environment(\.browserWidth) private var width
     var body: some View {
@@ -589,9 +606,7 @@ private struct HomeView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 if !model.heroItems.isEmpty { HeroView(model: model) }
-                if model.homePhase == .loading && model.heroItems.isEmpty { PhaseMessage(phase: .loading) { Task { await model.refreshHome() } } }
-                if case .failed = model.homePhase { PhaseMessage(phase: model.homePhase) { Task { await model.refreshHome() } } }
-                if model.homePhase == .empty { PhaseMessage(phase: .empty) { Task { await model.refreshHome() } } }
+                PhaseMessage(phase: model.homeDisplayPhase) { model.refreshContent() }
                 MediaRail(model: model, title: "Continue Watching", items: model.resume, style: .landscape, rowKey: "resume")
                 MediaRail(model: model, title: "Continue Listening", items: model.continueListening, style: .poster)
                 MediaRail(model: model, title: "Next Up", items: model.nextUp, style: .landscape, rowKey: "next")
@@ -606,7 +621,8 @@ private struct HomeView: View {
                     Button("Explore All Movies") { model.show(.movies) }
                     Button("Explore All Shows") { model.show(.shows) }
                 }.buttonStyle(ActionStyle()).padding(.horizontal, 32)
-            }.padding(.bottom, 48).background(ScrollBookmark(model: model, key: "home"))
+            }.padding(.top, model.heroItems.isEmpty ? 72 : 0)
+                .padding(.bottom, 48).background(ScrollBookmark(model: model, key: "home"))
         }
     }
 }
@@ -670,9 +686,21 @@ private struct CatalogView: View {
     @State private var folderNames: [String: String] = [:]
     @State private var collectionNames: [String: [String]] = [:]
     @State private var narrator: String?
-    private var grouping: AudiobookGrouping { target == .audiobooks ? model.audiobookGrouping : .title }
+    private var isAudiobook: Bool { model.isAudiobookCatalog(target) }
+    private var videoKind: String? {
+        if target == .movies { return "Movie" }
+        if target == .shows { return "Series" }
+        return model.library(for: target)?.catalogKind
+    }
+    private var hasVideoFilters: Bool {
+        if case .libraryGenre = target { return false }
+        return videoKind == "Movie" || videoKind == "Series"
+    }
+    private var grouping: AudiobookGrouping { isAudiobook ? model.audiobookGrouping : .title }
     private var title: String {
-        switch target { case .audiobooks: return "Audiobooks"; case .movies: return "Movies"; case .shows: return "TV Shows"; case .originals: return "PAKFLIX Originals"; case .genre(_, let name), .originalsGenre(let name): return name; case .search: return "Search Results"; default: return "Titles" }
+        if case .libraryGenre(_, let name) = target { return name }
+        if let library = model.library(for: target) { return library.name }
+        switch target { case .collections: return "Collections"; case .audiobooks: return "Audiobooks"; case .movies: return "Movies"; case .shows: return "TV Shows"; case .originals: return "PAKFLIX Originals"; case .genre(_, let name), .originalsGenre(let name): return name; case .search: return "Search Results"; default: return "Titles" }
     }
     private var narrators: [String] { Array(Set(bucket.items.flatMap { model.audiobookNarrators($0) })).sorted() }
     private var bucket: CatalogBucket { model.catalogs[target] ?? CatalogBucket() }
@@ -688,12 +716,12 @@ private struct CatalogView: View {
                         HStack {
                             Text(title).font(Brand.page)
                             Spacer()
-                            if target == .audiobooks {
+                            if isAudiobook {
                                 audiobookFilters
                             } else if bucket.total > 0 { Text("\(bucket.total) titles").font(Brand.metadata).foregroundColor(Brand.muted) }
                         }
                     }
-                    if target == .movies || target == .shows {
+                    if hasVideoFilters {
                         HStack(spacing: 16) {
                             HStack(spacing: 4) {
                                 ForEach([false, true], id: \.self) { discover in
@@ -719,8 +747,8 @@ private struct CatalogView: View {
                             }
                         }.font(Brand.metadata)
                     }
-                    if options.discover && (target == .movies || target == .shows) {
-                        ForEach(model.genres[target] ?? [], id: \.self) { GenreRail(model: model, kind: target == .movies ? "Movie" : "Series", name: $0, inset: 0) }
+                    if options.discover, let videoKind, hasVideoFilters {
+                        ForEach(model.genres[target] ?? [], id: \.self) { GenreRail(model: model, kind: videoKind, name: $0, inset: 0, parentID: model.library(for: target)?.id) }
                     } else {
                         if target == .originals {
                             MediaRail(model: model, title: "Featured Originals", items: Array(bucket.items.prefix(10)), style: .discovery, inset: 0)
@@ -738,7 +766,7 @@ private struct CatalogView: View {
                                 ForEach(section.items) { item in
                                     MediaCard(model: model, item: item, style: .poster, width: cardWidth, context: grouping == .title ? "catalog" : section.name)
                                         .onAppear {
-                                            if target != .audiobooks, bucket.items.suffix(columns * 2).contains(where: { $0.id == item.id }),
+                                            if !isAudiobook, bucket.items.suffix(columns * 2).contains(where: { $0.id == item.id }),
                                                bucket.hasMore && bucket.moreError == nil {
                                                 model.loadCatalog(target, reset: false, pageSize: pageSize)
                                             }
@@ -749,11 +777,11 @@ private struct CatalogView: View {
                         if bucket.loadingMore { ProgressView("Loading more…").frame(maxWidth: .infinity).padding() }
                         if let error = bucket.moreError { HStack { Text(error).foregroundColor(Brand.muted); Button("Retry") { model.loadCatalog(target, reset: false, pageSize: pageSize) }.buttonStyle(ActionStyle()) } }
                     }
-                }.padding(margin).background(ScrollBookmark(model: model, key: String(describing: target) + (target == .audiobooks ? "|\(grouping.rawValue)|\(model.audiobookSort.rawValue)" : options.discover ? "|discover" : "")))
+                }.padding(margin).background(ScrollBookmark(model: model, key: String(describing: target) + (isAudiobook ? "|\(grouping.rawValue)|\(model.audiobookSort.rawValue)" : options.discover ? "|discover" : "")))
             }
-            .id("\(target)|\(options.discover)|\(options.genre ?? "")|\(options.sort)|\(grouping)|\(target == .audiobooks ? model.audiobookSort.rawValue : "")")
+            .id("\(target)|\(options.discover)|\(options.genre ?? "")|\(options.sort)|\(grouping)|\(isAudiobook ? model.audiobookSort.rawValue : "")")
             .task(id: AudiobookGrouping.requestKey(grouping, ids: bucket.items.map(\.id))) {
-                guard target == .audiobooks, let owner = model.api.context else { return }
+                guard isAudiobook, let owner = model.api.context else { return }
                 if grouping == .folder {
                     for id in Set(bucket.items.compactMap(\.audiobookParentID)).subtracting(folderNames.keys) {
                         guard let folder = try? await model.api.details(id, owner: owner), model.api.owns(owner), !Task.isCancelled else { continue }

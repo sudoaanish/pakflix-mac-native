@@ -282,8 +282,13 @@ struct AudiobookPlayerView: View {
                         Brand.background
                         ForEach(Array(colors.enumerated()), id: \.offset) { index, color in
                             let phase = seconds * 0.18 + Double(index) * 2.1
-                            RadialGradient(colors: [color.opacity(0.46), color.opacity(0.13), .clear],
-                                           center: UnitPoint(x: 0.5 + 0.43 * cos(phase), y: 0.5 + 0.42 * sin(phase)),
+                            let levels = model.audiobookReactiveLighting && !reduceMotion && model.audiobookMotion
+                                ? player.audiobookAudioLevels : nil
+                            let level = levels.map { index.isMultiple(of: 2) ? $0.left : $0.right }
+                            let strength = level.map { 0.24 + Double(min(0.34, $0 * 1.5)) } ?? 0.46
+                            RadialGradient(colors: [color.opacity(strength), color.opacity(strength * 0.28), .clear],
+                                           center: UnitPoint(x: level == nil ? 0.5 + 0.43 * cos(phase) : index.isMultiple(of: 2) ? 0.19 : 0.81,
+                                                             y: level == nil ? 0.5 + 0.42 * sin(phase) : 0.5),
                                            startRadius: 15, endRadius: 560)
                         }
                     }
@@ -368,6 +373,10 @@ struct AudiobookPlayerView: View {
                 Menu {
                     Toggle("Menu Bar Player", isOn: Binding(get: { model.audiobookMenuBarEnabled }, set: model.setAudiobookMenuBarEnabled))
                     Toggle("Ambient Motion", isOn: Binding(get: { model.audiobookMotion }, set: model.setAudiobookMotion))
+                    if player.usesNativeAudiobook {
+                        Toggle("Sound-Reactive Lighting", isOn: Binding(get: { model.audiobookReactiveLighting }, set: model.setAudiobookReactiveLighting))
+                        Toggle("Narration Leveling", isOn: Binding(get: { model.audiobookNarrationLeveling }, set: model.setAudiobookNarrationLeveling))
+                    }
                     ForEach([true, false], id: \.self) { backward in
                         Menu(backward ? "Back Skip" : "Forward Skip") {
                             ForEach([5, 10, 15, 20, 30, 45, 60], id: \.self) { value in

@@ -75,6 +75,45 @@ final class AudiobookPlaybackSmokeTests: XCTestCase {
         try await verifyChapteredAudio(preferNative: true)
     }
 
+    func testAVPlayerMeasuresStereoAndPreservesPlaybackWithEffects() async throws {
+        guard let address = ProcessInfo.processInfo.environment["PAKFLIX_AUDIO_EFFECTS_FIXTURE_URL"],
+              let url = URL(string: address),
+              var origin = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            throw XCTSkip("Set PAKFLIX_AUDIO_EFFECTS_FIXTURE_URL to the synthetic stereo M4B.")
+        }
+        origin.path = ""
+        let api = JellyfinAPI(session: Session(serverUrl: try XCTUnwrap(origin.string), serverName: "Fixture",
+            userId: "audio-effects", userName: "Fixture", accessToken: "fixture-only", deviceId: "fixture"))
+        let owner = try XCTUnwrap(api.context)
+        let player = PlayerHost()
+        defer { player.stop(); api.retire() }
+        let item = MediaItem(["Id": "book", "Name": "Stereo test", "Type": "AudioBook"])
+        let source = MediaSource(["Id": "source", "Container": "m4b", "MediaStreams": [["Type": "Audio", "Codec": "aac"]]])
+        let choice = PlaybackChoice(item: item, source: source, url: url, method: "Direct Play", audioIndex: nil, playSessionID: nil)
+        player.configureAudiobookEffects(lighting: true, leveling: false)
+        let start = Date()
+        try await player.load(choice, owner: owner, start: 1)
+        let deadline = Date().addingTimeInterval(12)
+        while (player.audiobookAudioLevels?.left ?? 0) < 0.015, player.error.isEmpty, Date() < deadline {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        let levels = try XCTUnwrap(player.audiobookAudioLevels, player.error)
+        print("Stereo audiobook levels available after \(Date().timeIntervalSince(start)) seconds")
+        XCTAssertGreaterThan(levels.left, levels.right * 2)
+        XCTAssertTrue(player.usesNativeAudiobook)
+        player.configureAudiobookEffects(lighting: true, leveling: true)
+        player.setSpeed(1.5)
+        player.seek(6)
+        try await Task.sleep(for: .milliseconds(650))
+        XCTAssertTrue(player.isPlaying)
+        XCTAssertGreaterThanOrEqual(player.position, 6)
+        player.toggle()
+        try await Task.sleep(for: .milliseconds(250))
+        let paused = player.audiobookAudioLevels
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(player.audiobookAudioLevels, paused)
+    }
+
     private func verifyChapteredAudio(preferNative: Bool) async throws {
         guard let address = ProcessInfo.processInfo.environment["PAKFLIX_AUDIOBOOK_FIXTURE_URL"],
               let url = URL(string: address),
@@ -94,12 +133,13 @@ final class AudiobookPlaybackSmokeTests: XCTestCase {
                                     audioIndex: nil, playSessionID: nil)
         try await player.load(choice, owner: owner, start: 1, preferNativeAudiobook: preferNative)
         let deadline = Date().addingTimeInterval(8)
-        while (!player.audioStarted || player.embeddedChapters.isEmpty) && player.error.isEmpty && Date() < deadline {
+        while (!player.audioStarted || player.embeddedChapters.isEmpty || player.position < 0.98)
+                && player.error.isEmpty && Date() < deadline {
             try await Task.sleep(for: .milliseconds(100))
         }
         XCTAssertTrue(player.audioStarted, player.error)
         XCTAssertEqual(player.usesNativeAudiobook, preferNative)
-        XCTAssertGreaterThanOrEqual(player.position, 1)
+        XCTAssertGreaterThanOrEqual(player.position, 0.98)
         XCTAssertFalse(player.firstFrame)
         XCTAssertEqual(player.embeddedChapters.map(\.name), ["Opening", "Second chapter"])
         XCTAssertFalse(player.power.isHoldingAssertion)

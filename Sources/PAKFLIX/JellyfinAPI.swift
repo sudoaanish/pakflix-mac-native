@@ -185,11 +185,11 @@ final class JellyfinAPI {
         }
     }
 
-    func catalog(kind: String, start: Int, limit: Int, parentID: String? = nil, genre: String? = nil, tag: String? = nil, search: String? = nil, sort: String = "DateCreated", sortOrder: String? = nil, owner: SessionContext? = nil) async throws -> PagedItems {
+    func catalog(kind: String, start: Int, limit: Int, parentID: String? = nil, genre: String? = nil, tag: String? = nil, search: String? = nil, sort: String = "DateCreated", sortOrder: String? = nil, recursive: Bool = true, owner: SessionContext? = nil) async throws -> PagedItems {
         var parts = URLComponents()
         parts.queryItems = [
             URLQueryItem(name: "IncludeItemTypes", value: kind),
-            URLQueryItem(name: "Recursive", value: "true"),
+            URLQueryItem(name: "Recursive", value: String(recursive)),
             URLQueryItem(name: "SortBy", value: sort),
             URLQueryItem(name: "SortOrder", value: sortOrder ?? (sort == "SortName" ? "Ascending" : "Descending")),
             URLQueryItem(name: "StartIndex", value: String(start)),
@@ -201,12 +201,12 @@ final class JellyfinAPI {
         if let genre { parts.queryItems?.append(URLQueryItem(name: "Genres", value: genre)) }
         if let tag { parts.queryItems?.append(URLQueryItem(name: "Tags", value: tag)) }
         if let search { parts.queryItems?.append(URLQueryItem(name: "SearchTerm", value: search)) }
-        let key = "catalog|\(kind)|\(start)|\(limit)|\(parentID ?? "")|\(genre ?? "")|\(tag ?? "")|\(search ?? "")|\(sort)|\(sortOrder ?? (sort == "SortName" ? "Ascending" : "Descending"))"
+        let key = catalogCacheKey(kind: kind, start: start, limit: limit, parentID: parentID, genre: genre, tag: tag, search: search, sort: sort, sortOrder: sortOrder, recursive: recursive)
         return try await page("/Users/\(userID)/Items?\(parts.percentEncodedQuery ?? "")", cacheKey: key, owner: owner)
     }
 
-    func catalogCacheKey(kind: String, start: Int, limit: Int, parentID: String? = nil, genre: String? = nil, tag: String? = nil, search: String? = nil, sort: String = "DateCreated", sortOrder: String? = nil) -> String {
-        "catalog|\(kind)|\(start)|\(limit)|\(parentID ?? "")|\(genre ?? "")|\(tag ?? "")|\(search ?? "")|\(sort)|\(sortOrder ?? (sort == "SortName" ? "Ascending" : "Descending"))"
+    func catalogCacheKey(kind: String, start: Int, limit: Int, parentID: String? = nil, genre: String? = nil, tag: String? = nil, search: String? = nil, sort: String = "DateCreated", sortOrder: String? = nil, recursive: Bool = true) -> String {
+        (recursive ? "catalog|" : "personal|") + "\(kind)|\(start)|\(limit)|\(parentID ?? "")|\(genre ?? "")|\(tag ?? "")|\(search ?? "")|\(sort)|\(sortOrder ?? (sort == "SortName" ? "Ascending" : "Descending"))"
     }
 
     func latest(kind: String, parentID: String? = nil, limit: Int = 25) async throws -> [MediaItem] {

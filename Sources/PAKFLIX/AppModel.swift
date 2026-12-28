@@ -8,7 +8,12 @@ enum Screen: Hashable {
     case genre(String, String)
     case originalsGenre(String)
     case extrasGrid(ExtrasGrid)
-    case audiobooks
+    case audiobooks, collections
+    case library(String)
+    case libraryGenre(libraryID: String, name: String)
+    case personalFolder(libraryID: String, folderID: String, name: String)
+
+    var audiobookCatalog: Bool { self == .audiobooks }
 }
 
 @MainActor
@@ -27,23 +32,108 @@ final class AppModel: ObservableObject {
     @Published var homePhase: LoadPhase = .idle
     @Published var refreshStatus = ""
     private var homeGeneration = 0
+    private var libraryRevision = UUID()
     @Published var detailPhase: LoadPhase = .idle
     @Published var catalogs: [Screen: CatalogBucket] = [:]
     @Published var libraries: [LibraryView] = []
     var audiobookLibraries: [LibraryView] { libraries.filter(\.isAudiobookLibrary) }
     @Published var continueListening: [MediaItem] = []
     @Published var latestAudiobooks: [MediaItem] = []
+    @Published private var latestAudiobookPhase: LoadPhase = .idle
     @Published var audiobookChapters: [String: [MediaChapter]] = [:]
     @Published var audiobookMetadata: [String: AudiobookMetadata] = [:]
     @Published var audiobookDescriptions: [String: String] = [:]
-    var navigationTabs: [(screen: Screen, name: String)] {
-        var tabs: [(screen: Screen, name: String)] = [(.home, "Home"), (.originals, "Originals"), (.movies, "Movies"), (.shows, "TV Shows")]
-        if !audiobookLibraries.isEmpty { tabs.append((.audiobooks, "Audiobooks")) }
-        return tabs
+    @Published var customizingNavigation = false
+    @Published private var navigationLayout = NavigationLayout()
+
+    var availableNavigationTabs: [NavigationTab] {
+        var tabs = [NavigationTab(id: "home", screen: .home, name: "Home")]
+        if !collections.isEmpty || libraries.contains(where: { $0.kind.lowercased() == "boxsets" }) {
+            tabs.append(NavigationTab(id: "collections", screen: .collections, name: "Collections"))
+        }
+        tabs += libraries.filter { $0.catalogKind != nil }.map {
+            NavigationTab(id: "library|" + $0.id, screen: .library($0.id), name: $0.name)
+        }
+        tabs.append(NavigationTab(id: "originals", screen: .originals, name: "Originals"))
+        return navigationLayout.ordered(tabs)
+    }
+
+    var navigationTabs: [NavigationTab] {
+        availableNavigationTabs.filter { navigationTabVisible($0.id) }
+    }
+
+    func navigationTabVisible(_ id: String) -> Bool { navigationLayout.visible(id) }
+
+    func setNavigationTab(_ id: String, visible: Bool) {
+        navigationLayout.visibility[id] = visible
+        saveNavigationLayout()
+        if !visible, availableNavigationTabs.first(where: { $0.id == id })?.screen == navigationSection {
+            returnHomeAfterLibraryChange()
+        }
+    }
+
+    func moveNavigationTabs(from offsets: IndexSet, to index: Int) {
+        var ids = availableNavigationTabs.dropFirst().map(\.id)
+        guard offsets.allSatisfy(ids.indices.contains), (0...ids.count).contains(index) else { return }
+        ids.move(fromOffsets: offsets, toOffset: index)
+        navigationLayout.order = ids + navigationLayout.order.filter { !ids.contains($0) }
+        saveNavigationLayout()
+    }
+
+    func resetNavigationLayout() {
+        navigationLayout = NavigationLayout()
+        saveNavigationLayout()
+        if navigationSection == .originals { returnHomeAfterLibraryChange() }
+    }
+
+    private func saveNavigationLayout() {
+        guard let namespace = api.cacheNamespace else { return }
+        AppEnvironment.current.preferences.set(try? JSONEncoder().encode(navigationLayout), forKey: "navigationLayout|" + namespace)
+    }
+
+    private func returnHomeAfterLibraryChange() {
+        navigation = []
+        clearCardFocus()
+        if screen == .player {
+            playerPreviousScreen = .home
+        } else {
+            screen = .home
+            selectedItem = nil
+            detailTask?.cancel()
+            detailRevision = UUID()
+        }
+    }
+
+    func library(for target: Screen) -> LibraryView? {
+        switch target {
+        case .library(let id), .libraryGenre(let id, _), .personalFolder(let id, _, _): return libraries.first { $0.id == id }
+        default: return nil
+        }
+    }
+
+    func isAudiobookCatalog(_ target: Screen) -> Bool {
+        target.audiobookCatalog || library(for: target)?.isAudiobookLibrary == true
+    }
+
+    func openPersonalFolder(_ item: MediaItem, in target: Screen) {
+        guard let library = library(for: target) else { return }
+        show(.personalFolder(libraryID: library.id, folderID: item.id, name: item.name))
+    }
+
+    func refreshNavigation() {
+        if screen != .home { refreshVisible() }
+        Task { await loadLibraries() }
     }
 
     func isSelectedTab(_ tab: Screen) -> Bool {
-        if case .audiobooks = tab, case .audiobooks = navigationSection { return true }
+        if let library = library(for: tab) {
+            switch navigationSection {
+            case .movies: return library.id == libraries.first(where: { $0.catalogKind == "Movie" })?.id
+            case .shows: return library.id == libraries.first(where: { $0.catalogKind == "Series" })?.id
+            case .audiobooks: return library.id == audiobookLibraries.first?.id
+            default: break
+            }
+        }
         return navigationSection == tab
     }
     @Published var librariesPhase: LoadPhase = .idle
@@ -129,7 +219,7 @@ final class AppModel: ObservableObject {
     var focusedCardItem: MediaItem?
     var focusedCardAnchor: String?
     var focusBookmarks: [String: String] = [:]
-    var reduceMotion = false
+    var reduceMotion = false { didSet { updateAudiobookEffects() } }
     var previewOpen = false
     private var nextHeroRotation = Date().addingTimeInterval(7)
     private struct NavigationEntry { let screen: Screen; let item: MediaItem?; let seasonID: String? }
@@ -146,7 +236,8 @@ final class AppModel: ObservableObject {
         switch destination {
         case .genre(let kind, _): return kind == "Movie" ? .movies : .shows
         case .originalsGenre: return .originals
-        case .home, .originals, .movies, .shows, .audiobooks: return destination
+        case .home, .originals, .movies, .shows, .audiobooks, .collections, .library: return destination
+        case .personalFolder(let id, _, _), .libraryGenre(let id, _): return .library(id)
         default: return .home
         }
     }
@@ -159,7 +250,7 @@ final class AppModel: ObservableObject {
         return item.isPlayable ? item : nil
     }
     func setCatalogOptions(_ options: CatalogOptions, for target: Screen) {
-        let old = catalogOptions[target] ?? CatalogOptions()
+        let old = catalogOptions[target] ?? (library(for: target)?.isPersonalMedia == true ? CatalogOptions(sort: .title) : CatalogOptions())
         catalogOptions[target] = options
         if old.genre != options.genre || old.sort != options.sort {
             catalogTasks[target]?.cancel(); catalogs[target] = CatalogBucket()
@@ -318,8 +409,8 @@ final class AppModel: ObservableObject {
         homePhase = .idle; librariesPhase = .idle; detailPhase = .idle; seasonPhase = .idle; extrasPhase = .idle
         refreshStatus = ""; homeRowTotals = [:]; homeRowNext = [:]; homeRowLoading = []; homeRowErrors = [:]
         navigation = []; scrollBookmarks = [:]; focusBookmarks = [:]; catalogOptions = [:]; catalogPageSizes = [:]
-        catalogs = [:]; resume = []; continueListening = []; latestAudiobooks = []; audiobookChapters = [:]; audiobookMetadata = [:]; audiobookDescriptions = [:]; nextUp = []; latestMovies = []; latestShows = []
-        collections = []; heroItems = []; libraries = []; genres = [:]; favorites = [:]; played = [:]
+        catalogs = [:]; resume = []; continueListening = []; latestAudiobooks = []; latestAudiobookPhase = .idle; audiobookChapters = [:]; audiobookMetadata = [:]; audiobookDescriptions = [:]; nextUp = []; latestMovies = []; latestShows = []
+        collections = []; heroItems = []; libraries = []; navigationLayout = NavigationLayout(); customizingNavigation = false; genres = [:]; favorites = [:]; played = [:]
         selectedItem = nil; selectedSeasonDetails = nil; selectedSeasonID = nil; seasons = []; episodes = []
         specialFeatures = []; showExtras = []; showExtrasPhase = .idle
         playingExtraID = nil; extraEndReported = false; extraWasWatched = false; extraPlaybackRevisions = [:]; extraResumeTicks = [:]
@@ -350,6 +441,8 @@ final class AppModel: ObservableObject {
 
     func loadLibraries() async {
         guard let owner = api.context, api.owns(owner) else { return }
+        let revision = UUID()
+        libraryRevision = revision
         librariesPhase = .loading
         do {
             let result: [LibraryView]
@@ -360,14 +453,39 @@ final class AppModel: ObservableObject {
                 guard api.owns(owner) else { return }
                 result = try await api.libraryViews(owner: owner)
             }
-            guard api.owns(owner), !Task.isCancelled else { return }
-            libraries = result; librariesPhase = result.isEmpty ? .empty : .loaded
+            guard api.owns(owner), libraryRevision == revision, !Task.isCancelled else { return }
+            if let namespace = api.cacheNamespace,
+               let data = AppEnvironment.current.preferences.data(forKey: "navigationLayout|" + namespace),
+               let layout = try? JSONDecoder().decode(NavigationLayout.self, from: data) {
+                navigationLayout = layout
+            }
+            libraries = result
+            librariesPhase = result.isEmpty ? .empty : .loaded
+            let availableIDs = Set(result.filter { $0.catalogKind != nil }.map(\.id))
+            func removed(_ target: Screen) -> Bool {
+                switch target {
+                case .library(let id), .libraryGenre(let id, _), .personalFolder(let id, _, _):
+                    return !availableIDs.contains(id)
+                default: return false
+                }
+            }
+            if removed(navigationSection) {
+                returnHomeAfterLibraryChange()
+            } else {
+                navigation.removeAll { removed($0.screen) }
+                if removed(playerPreviousScreen) { playerPreviousScreen = .home }
+            }
+            for target in Array(catalogs.keys) where removed(target) {
+                catalogTasks.removeValue(forKey: target)?.cancel()
+                catalogGenerations[target] = nil
+                catalogs[target] = nil
+            }
             await refreshHome()
             await refreshContinueListening()
             await refreshLatestAudiobooks()
             guard api.owns(owner) else { return }; await loadGenres(for: .movies)
             guard api.owns(owner) else { return }; await loadGenres(for: .shows)
-        } catch { if api.owns(owner), !Task.isCancelled { librariesPhase = .failed(error.localizedDescription) } }
+        } catch { if api.owns(owner), libraryRevision == revision, !Task.isCancelled { librariesPhase = .failed(error.localizedDescription) } }
     }
 
     private func homeResult(_ row: String, owner: SessionContext) async -> Result<PagedItems, Error> {
@@ -383,6 +501,26 @@ final class AppModel: ObservableObject {
             default: return .success(try await api.catalog(kind: "BoxSet", start: 0, limit: 20, owner: owner))
             }
         } catch { return .failure(error) }
+    }
+
+    var homeDisplayPhase: LoadPhase {
+        let hasContent = [heroItems, resume, nextUp, latestMovies, latestShows, collections,
+                          continueListening, latestAudiobooks].contains { !$0.isEmpty }
+        switch homePhase {
+        case .loading where hasContent: return .loaded
+        case .loaded where !hasContent:
+            // Audiobook rows finish independently of the video rows.
+            if librariesPhase == .idle || librariesPhase == .loading { return .loaded }
+            if !audiobookLibraries.isEmpty {
+                switch latestAudiobookPhase {
+                case .idle, .loading: return .loading
+                case .failed: return latestAudiobookPhase
+                default: break
+                }
+            }
+            return .empty
+        default: return homePhase
+        }
     }
 
     func refreshHome() async {
@@ -417,8 +555,7 @@ final class AppModel: ObservableObject {
         updateHero()
         if failures == 0 { lastRefreshDate = Date() }
         refreshStatus = failures == 0 ? "Content updated" : "\(failures) row\(failures == 1 ? "" : "s") could not refresh — Retry"
-        let empty = resume.isEmpty && nextUp.isEmpty && latestMovies.isEmpty && latestShows.isEmpty
-        homePhase = failures > 0 ? .failed(refreshStatus) : empty ? .empty : .loaded
+        homePhase = failures > 0 ? .failed(refreshStatus) : .loaded
     }
 
     private func mergeHome(_ row: String, page: PagedItems, key: String, existing: [MediaItem]) -> [MediaItem] {
@@ -556,10 +693,22 @@ final class AppModel: ObservableObject {
     }
 
     private func refreshLatestAudiobooks() async {
-        guard let owner = api.context, api.owns(owner), !audiobookLibraries.isEmpty else { return }
-        let books = try? await api.catalog(kind: "AudioBook", start: 0, limit: 16, owner: owner)
-        guard let books, api.owns(owner), !Task.isCancelled else { return }
-        latestAudiobooks = uniqueItems(books.items.filter(\.isAudiobook), includeAudiobooks: true)
+        guard let owner = api.context, api.owns(owner), latestAudiobookPhase != .loading else { return }
+        guard !audiobookLibraries.isEmpty else {
+            latestAudiobooks = []
+            latestAudiobookPhase = .idle
+            return
+        }
+        latestAudiobookPhase = .loading
+        do {
+            let books = try await api.catalog(kind: "AudioBook", start: 0, limit: 16, owner: owner)
+            guard api.owns(owner) else { return }
+            latestAudiobooks = uniqueItems(books.items.filter(\.isAudiobook), includeAudiobooks: true)
+            latestAudiobookPhase = .loaded
+        } catch {
+            guard api.owns(owner) else { return }
+            latestAudiobookPhase = .failed("Audiobooks could not refresh.")
+        }
     }
 
     func refreshContinueListening() async {
@@ -573,8 +722,7 @@ final class AppModel: ObservableObject {
     func refreshContent() {
         staleDestinations.formUnion(catalogs.keys)
         if screen != .home { refreshVisible(); staleDestinations.remove(screen) }
-        scheduleHomeRefresh()
-        Task { await refreshContinueListening(); await refreshLatestAudiobooks() }
+        Task { await loadLibraries() }
     }
     func refreshVisible() {
         if screen == .home { scheduleHomeRefresh() }
@@ -609,18 +757,19 @@ final class AppModel: ObservableObject {
                     // Re-fetch the previously loaded range in server order, keeping cached UI visible.
                     var items = page.items
                     var returned = page.returned
-                    let wanted = target == .audiobooks ? page.total : min(updated.nextIndex, page.total)
+                    let wanted = isAudiobookCatalog(target) ? page.total : min(updated.nextIndex, page.total)
                     while returned < wanted {
                         let more = try await fetchCatalog(target, start: returned, limit: size, owner: owner)
                         try Task.checkCancellation()
                         guard api.owns(owner), catalogGenerations[target] == requestID else { return }
                         if more.returned == 0 {
-                            if target == .audiobooks && returned < more.total { throw APIError.malformedResponse }
+                            if isAudiobookCatalog(target) && returned < more.total { throw APIError.malformedResponse }
                             break
                         }
                         returned += more.returned; items += more.items
                     }
-                    updated.append(PagedItems(items: uniqueItems(items, includeAudiobooks: true), total: page.total, returned: returned), reset: true)
+                    let displayItems = library(for: target)?.isPersonalMedia == true ? items : uniqueItems(items, includeAudiobooks: true)
+                    updated.append(PagedItems(items: displayItems, total: page.total, returned: returned), reset: true)
                 } else { updated.append(page, reset: false) }
                 catalogs[target] = updated
                 if reset { await loadGenres(for: target) }
@@ -638,6 +787,10 @@ final class AppModel: ObservableObject {
         let movieLibrary = libraries.first { $0.kind.lowercased() == "movies" }?.id
         let showLibrary = libraries.first { $0.kind.lowercased() == "tvshows" }?.id
         switch target {
+        case .collections: return api.catalogCacheKey(kind: "BoxSet", start: start, limit: limit, sort: "SortName")
+        case .library, .libraryGenre, .personalFolder:
+            guard let query = libraryQuery(target) else { return nil }
+            return api.catalogCacheKey(kind: query.kind, start: start, limit: limit, parentID: query.parent, genre: query.genre, sort: query.sort.field, sortOrder: query.sort.direction, recursive: query.recursive)
         case .audiobooks: return api.catalogCacheKey(kind: "AudioBook", start: start, limit: limit, sort: audiobookSort.field, sortOrder: audiobookSort.direction)
         case .movies: return api.catalogCacheKey(kind: "Movie", start: start, limit: limit, parentID: movieLibrary, genre: catalogOptions[target]?.genre, sort: (catalogOptions[target]?.sort ?? .recent).field, sortOrder: (catalogOptions[target]?.sort ?? .recent).direction)
         case .shows: return api.catalogCacheKey(kind: "Series", start: start, limit: limit, parentID: showLibrary, genre: catalogOptions[target]?.genre, sort: (catalogOptions[target]?.sort ?? .recent).field, sortOrder: (catalogOptions[target]?.sort ?? .recent).direction)
@@ -653,6 +806,10 @@ final class AppModel: ObservableObject {
         let movieLibrary = libraries.first { $0.kind.lowercased() == "movies" }?.id
         let showLibrary = libraries.first { $0.kind.lowercased() == "tvshows" }?.id
         switch target {
+        case .collections: return try await api.catalog(kind: "BoxSet", start: start, limit: limit, sort: "SortName", owner: owner)
+        case .library, .libraryGenre, .personalFolder:
+            guard let query = libraryQuery(target) else { throw APIError.malformedResponse }
+            return try await api.catalog(kind: query.kind, start: start, limit: limit, parentID: query.parent, genre: query.genre, sort: query.sort.field, sortOrder: query.sort.direction, recursive: query.recursive, owner: owner)
         case .audiobooks: return try await api.catalog(kind: "AudioBook", start: start, limit: limit, sort: audiobookSort.field, sortOrder: audiobookSort.direction, owner: owner)
         case .movies: return try await api.catalog(kind: "Movie", start: start, limit: limit, parentID: movieLibrary, genre: catalogOptions[target]?.genre, sort: (catalogOptions[target]?.sort ?? .recent).field, sortOrder: (catalogOptions[target]?.sort ?? .recent).direction, owner: owner)
         case .shows: return try await api.catalog(kind: "Series", start: start, limit: limit, parentID: showLibrary, genre: catalogOptions[target]?.genre, sort: (catalogOptions[target]?.sort ?? .recent).field, sortOrder: (catalogOptions[target]?.sort ?? .recent).direction, owner: owner)
@@ -662,6 +819,16 @@ final class AppModel: ObservableObject {
         case .genre(let kind, let name): return try await api.catalog(kind: kind, start: start, limit: limit, parentID: kind == "Movie" ? movieLibrary : showLibrary, genre: name, sort: "SortName", owner: owner)
         default: throw APIError.malformedResponse
         }
+    }
+
+    private func libraryQuery(_ target: Screen) -> (kind: String, parent: String, sort: CatalogSort, genre: String?, recursive: Bool)? {
+        guard let library = library(for: target), let kind = library.catalogKind else { return nil }
+        let parent: String
+        if case .personalFolder(_, let folderID, _) = target { parent = folderID }
+        else { parent = library.id }
+        if case .libraryGenre(_, let name) = target { return (kind, parent, .title, name, true) }
+        let sort = library.isAudiobookLibrary ? audiobookSort : catalogOptions[target]?.sort ?? (library.isPersonalMedia ? .title : .recent)
+        return (kind, parent, sort, catalogOptions[target]?.genre, !library.isPersonalMedia)
     }
 
     private func loadGenres(for target: Screen) async {
@@ -674,8 +841,18 @@ final class AppModel: ObservableObject {
             }
             return
         }
-        switch target { case .movies: kind = "Movie"; case .shows: kind = "Series"; default: return }
-        let parent = libraries.first { $0.kind.lowercased() == (kind == "Movie" ? "movies" : "tvshows") }?.id
+        let parent: String?
+        switch target {
+        case .movies, .shows:
+            kind = target == .movies ? "Movie" : "Series"
+            parent = libraries.first { $0.catalogKind == kind }?.id
+        case .library:
+            guard let library = library(for: target), let type = library.catalogKind,
+                  ["Movie", "Series"].contains(type) else { return }
+            kind = type
+            parent = library.id
+        default: return
+        }
         if let names = try? await api.genres(kind: kind, parentID: parent, owner: owner) {
             guard api.owns(owner), !Task.isCancelled else { return }
             genres[target] = names
@@ -878,6 +1055,7 @@ final class AppModel: ObservableObject {
     }
 
     func play(_ item: MediaItem, startSeconds: Double? = nil, asExtra: Bool = false) {
+        if item.isAudiobook { updateAudiobookEffects() }
         guard let owner = api.context, api.owns(owner) else { return }
         guard VideoContentPolicy.permits(item) || item.isAudiobook else { return }
         if item.isAudiobook { restoreAudiobookEdition(itemID: item.id) }

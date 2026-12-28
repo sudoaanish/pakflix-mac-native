@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import Synchronization
 
 /// An audio-only player fed by the same session-owned loopback gateway as mpv.
 @MainActor
@@ -14,6 +15,30 @@ final class AudiobookAVPlayer {
     private var seekID = UUID()
     private var updateTask: Task<Void, Never>?
     private var metadataTask: Task<Void, Never>?
+    private var effectsTask: Task<Void, Never>?
+    private var effects: AudiobookAudioEffects?
+    var audioLevels: AudiobookAudioLevels? { effects?.levels }
+
+    func configureEffects(lighting: Bool, leveling: Bool) {
+        effects?.leveling.store(leveling, ordering: .relaxed)
+        guard lighting || leveling else {
+            effectsTask?.cancel()
+            effectsTask = nil
+            return
+        }
+        guard effects == nil else { return }
+        effectsTask?.cancel()
+        let asset = item.asset
+        effectsTask = Task { @MainActor [weak self] in
+            guard let track = try? await asset.loadTracks(withMediaType: .audio).first,
+                  let self, !Task.isCancelled else { return }
+            let processor = AudiobookAudioEffects()
+            processor.leveling.store(leveling, ordering: .relaxed)
+            guard let mix = processor.mix(track: track) else { return }
+            item.audioMix = mix
+            effects = processor
+        }
+    }
     private var endObserver: NSObjectProtocol?
     private(set) var chapters: [MediaChapter] = []
     private(set) var summary: String?
@@ -108,6 +133,7 @@ final class AudiobookAVPlayer {
     func stop() {
         updateTask?.cancel()
         metadataTask?.cancel()
+        effectsTask?.cancel()
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         endObserver = nil
         seekID = UUID()
