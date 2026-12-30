@@ -25,6 +25,7 @@ struct RootView: View {
                                 PersonalMediaView(model: model, target: model.screen).id(model.screen)
                             } else { CatalogView(model: model, target: model.screen).id(model.screen) }
                         case .mergedPersonalLibraries: MergedPersonalLibrariesView(model: model)
+                        case .person(let person): PersonPage(model: model, person: person).id(person.id)
                         case .collections: CatalogView(model: model, target: .collections)
                         case .search: SearchView(model: model)
                         case .details:
@@ -170,9 +171,9 @@ private struct LoginView: View {
     }
 }
 
-private enum CardStyle { case poster, landscape, discovery }
+enum CardStyle { case poster, landscape, discovery }
 
-private struct MediaCard: View {
+struct MediaCard: View {
     @ObservedObject var model: AppModel
     @EnvironmentObject private var preview: HoverPreview
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1057,12 +1058,7 @@ private struct DetailsView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: 16) {
                         ForEach(people) { person in
-                            VStack(alignment: .leading, spacing: 6) {
-                                ArtworkView(api: model.api, item: nil, width: 256, personID: person.id, fallbackText: person.name)
-                                    .frame(width: 116, height: 145).clipped().cornerRadius(Brand.cardRadius)
-                                Text(person.name).font(.system(size: 13, weight: .semibold)).lineLimit(2)
-                                Text(person.role.isEmpty ? person.type : person.role).font(.system(size: 12)).foregroundColor(Brand.muted).lineLimit(2)
-                            }.frame(width: 116).accessibilityElement(children: .combine)
+                            PersonPortrait(model: model, person: person, section: title)
                         }
                     }.background(ScrollBookmark(model: model, key: model.bookmarkKey + "|people|" + title))
                 }
@@ -1079,21 +1075,14 @@ private struct DetailsView: View {
                             VStack(alignment: .leading, spacing: 8) {
                                 RemoteImage(request:model.api.imageRequest(path:"/Items/\(item.id)/Images/Chapter/\(chapter.index)?maxWidth=384&tag=\(chapter.imageTag ?? "")"), key:"\(item.id)|chapter|\(chapter.index)|\(chapter.imageTag ?? "")", namespace:model.api.cacheNamespace ?? "",context:model.api.context).frame(width:192,height:108).clipped().cornerRadius(8)
                                 Text(chapter.name).font(.system(size: 14, weight: .semibold)).lineLimit(2)
-                                Text(time(chapter.start)).font(Brand.metadata.monospacedDigit()).foregroundColor(Brand.muted)
+                                Text(playbackTime(chapter.start)).font(Brand.metadata.monospacedDigit()).foregroundColor(Brand.muted)
                             }.frame(width:192,alignment:.leading).padding(12).modifier(FloatingSurface())
-                        }.buttonStyle(QuietButtonStyle()).accessibilityLabel("Play chapter \(chapter.name) at \(time(chapter.start))")
+                        }.buttonStyle(QuietButtonStyle()).accessibilityLabel("Play chapter \(chapter.name) at \(playbackTime(chapter.start))")
                     }
                 }.background(ScrollBookmark(model: model, key: model.bookmarkKey + "|chapters"))
             }
         }
     }
-}
-
-private func time(_ seconds: Double) -> String {
-    guard seconds.isFinite else { return "0:00" }
-    let value = max(0, Int(seconds))
-    return value >= 3600 ? String(format: "%d:%02d:%02d", value / 3600, (value % 3600) / 60, value % 60)
-                         : String(format: "%d:%02d", value / 60, value % 60)
 }
 
 private struct PlayerView: View {
@@ -1188,6 +1177,7 @@ private struct PlayerView: View {
                 controls.opacity(showsControls ? 1 : 0).allowsHitTesting(showsControls).accessibilityHidden(!showsControls)
             }
         }
+        .modifier(PlaybackVolumeOverlay(player: player))
         .onHover { inside in
             if inside { showControlsTemporarily() }
             else { interaction.leave() }
@@ -1195,6 +1185,11 @@ private struct PlayerView: View {
         .onReceive(NotificationCenter.default.publisher(for: .pakflixDiagnostics)) { _ in showDiagnostics.toggle(); updateControlHold(); showControlsTemporarily() }
         .onChange(of: model.screen) { screen in if screen != .player { interaction.stop() } }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in if model.screen == .player { showControlsTemporarily() } }
+        .onChange(of: player.mediaAttemptID) { _, _ in
+            hoverTime = nil
+            seeking = false
+            updateControlHold()
+        }
         .onChange(of: player.position) { model.updateSegmentPosition($0) }
         .onChange(of: model.subtitleStatus) { _ in updateControlHold(); showControlsTemporarily() }
         .onChange(of: player.isPaused) { _ in showControlsTemporarily() }
@@ -1222,7 +1217,7 @@ private struct PlayerView: View {
     }
 
     private var displayedPosition: Double { seeking ? seekValue : player.position }
-    private var chapterName: String? { model.currentChoice?.item.chapters.last { $0.start <= displayedPosition }?.name }
+    private var chapterName: String? { model.currentChoice?.item.chapters.filter { $0.start <= displayedPosition }.max { $0.start < $1.start }?.name }
     private var controls: some View {
         VStack(spacing: 8) {
             Timeline(value:displayedPosition,duration:player.duration,focused:input.keyboard && focusedControl == .position,
@@ -1231,14 +1226,14 @@ private struct PlayerView: View {
                      hovered:{ hoverTime = $0; updateControlHold(); showControlsTemporarily() })
                 .frame(height:28)
             HStack(spacing: 4) {
-                Text(time(displayedPosition)).font(Brand.metadata.monospacedDigit()).frame(minWidth: 55)
+                Text(playbackTime(displayedPosition)).font(Brand.metadata.monospacedDigit()).frame(minWidth: 55)
                 Button { player.seekBy(-10); interaction.flash("−10 seconds") } label: { Image(systemName: "gobackward.10") }
                     .help("Back 10 seconds (←)").accessibilityLabel("Back 10 seconds").focusable().focused($focusedControl, equals: .rewind).modifier(NoNativeFocusRing())
                 Button { player.toggle(); interaction.flash(player.isPaused ? "Paused" : "Playing") } label: { Image(systemName: player.isPaused ? "play.fill" : "pause.fill").font(.title2) }
                     .help("Play / Pause (Space)").accessibilityLabel(player.isPaused ? "Play" : "Pause").focusable().focused($focusedControl, equals: .play).modifier(NoNativeFocusRing())
                 Button { player.seekBy(10); interaction.flash("+10 seconds") } label: { Image(systemName: "goforward.10") }
                     .help("Forward 10 seconds (→)").accessibilityLabel("Forward 10 seconds").focusable().focused($focusedControl, equals: .forward).modifier(NoNativeFocusRing())
-                Text("−" + time(max(0, player.duration - displayedPosition))).font(Brand.metadata.monospacedDigit()).frame(minWidth: 60).accessibilityLabel("Time remaining").accessibilityValue(time(max(0, player.duration - displayedPosition)))
+                Text("−" + playbackTime(max(0, player.duration - displayedPosition))).font(Brand.metadata.monospacedDigit()).frame(minWidth: 60).accessibilityLabel("Time remaining").accessibilityValue(playbackTime(max(0, player.duration - displayedPosition)))
                 Spacer(minLength: 12)
                 Image(systemName: "speaker.wave.2").accessibilityHidden(true).padding(.trailing, 4)
                 Slider(value: Binding(get: { Double(player.volume) }, set: { player.setVolume(Int($0)) }), in: 0...100).frame(width: 80).tint(Brand.green)
@@ -1253,8 +1248,7 @@ private struct PlayerView: View {
                     GeometryReader { geometry in
                         SeekArtwork(api:model.api,choice:choice,seconds:target)
                             .frame(width:260)
-                            .offset(x:min(max(0,18 + (geometry.size.width-36) * target / max(1,player.duration)-130),max(0,geometry.size.width-260)),
-                                    y:(!choice.item.trickplay.isEmpty || choice.item.chapters.contains{$0.imageTag != nil && $0.start <= target}) ? -176 : -36)
+                            .offset(x:min(max(0,18 + (geometry.size.width-36) * target / max(1,player.duration)-130),max(0,geometry.size.width-260)))
                     }.allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
@@ -1310,7 +1304,16 @@ private struct PlayerView: View {
                 return nil
             }
             if controlFocused && event.keyCode != 53 { return event }
+            if handleVolumeKey(event, player: player) { return nil }
+            let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+            guard modifiers.isEmpty, !(event.window?.firstResponder is NSTextView) else { return event }
             switch event.keyCode {
+            case 3:
+                if !event.isARepeat { event.window?.toggleFullScreen(nil) }
+                return nil
+            case 34:
+                if !event.isARepeat { showDiagnostics.toggle(); updateControlHold() }
+                return nil
             case 49: player.toggle(); interaction.flash(player.isPaused ? "Paused" : "Playing"); return nil
             case 123: player.seekBy(-10); interaction.flash("−10 seconds"); return nil
             case 124: player.seekBy(10); interaction.flash("+10 seconds"); return nil

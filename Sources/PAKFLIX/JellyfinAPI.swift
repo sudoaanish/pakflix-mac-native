@@ -206,6 +206,22 @@ final class JellyfinAPI {
         }
     }
 
+    func personCredits(_ id: String, kind: String, start: Int, owner: SessionContext) async throws -> PagedItems {
+        var query = URLComponents()
+        query.queryItems = [
+            URLQueryItem(name: "PersonIds", value: id),
+            URLQueryItem(name: "IncludeItemTypes", value: kind),
+            URLQueryItem(name: "Recursive", value: "true"),
+            URLQueryItem(name: "SortBy", value: "SortName"),
+            URLQueryItem(name: "StartIndex", value: String(start)),
+            URLQueryItem(name: "Limit", value: "42"),
+            URLQueryItem(name: "EnableTotalRecordCount", value: "true"),
+            URLQueryItem(name: "Fields", value: "People,Overview")
+        ]
+        return try await page("/Users/\(userID)/Items?\(query.percentEncodedQuery ?? "")",
+                              cacheKey: "person|\(id)|\(kind)|\(start)", owner: owner)
+    }
+
     func catalog(kind: String, start: Int, limit: Int, parentID: String? = nil, genre: String? = nil, tag: String? = nil, search: String? = nil, sort: String = "DateCreated", sortOrder: String? = nil, recursive: Bool = true, owner: SessionContext? = nil) async throws -> PagedItems {
         var parts = URLComponents()
         parts.queryItems = [

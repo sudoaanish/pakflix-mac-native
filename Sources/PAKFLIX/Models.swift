@@ -326,9 +326,12 @@ struct TrickplayInfo: Hashable {
     init(_ json: [String:Any]) { width = json["Width"] as? Int ?? 0; height = json["Height"] as? Int ?? 0; columns = json["TileWidth"] as? Int ?? 0; rows = json["TileHeight"] as? Int ?? 0; count = json["ThumbnailCount"] as? Int ?? 0; interval = json["Interval"] as? Int ?? 0 }
     func location(seconds: Double) -> (sheet: Int, column: Int, row: Int)? {
         guard width > 0, height > 0, columns > 0, rows > 0, count > 0, interval > 0, seconds.isFinite else { return nil }
-        let index = min(count - 1, max(0, Int(seconds * 1000 / Double(interval))))
-        let local = index % (columns * rows)
-        return (index / (columns * rows), local % columns, local / columns)
+        let (capacity, overflow) = columns.multipliedReportingOverflow(by: rows)
+        guard !overflow else { return nil }
+        let raw = max(0, seconds * 1000 / Double(interval))
+        let index = raw >= Double(count - 1) ? count - 1 : Int(raw)
+        let local = index % capacity
+        return (index / capacity, local % columns, local / columns)
     }
     var cacheJSON: [String:Any] { ["Width":width,"Height":height,"TileWidth":columns,"TileHeight":rows,"ThumbnailCount":count,"Interval":interval] }
 }

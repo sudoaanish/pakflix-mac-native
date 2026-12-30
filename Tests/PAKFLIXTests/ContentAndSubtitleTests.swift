@@ -152,3 +152,27 @@ private final class SpriteProtocol: URLProtocol {
     }
     override func stopLoading() {}
 }
+
+extension ContentAndSubtitleTests {
+    func testTrickplayFallbackUsesItsOwnSourceAndSeparatesSheetsAndTitles() throws {
+        let info: [String: Any] = ["Width": 160, "Height": 90, "TileWidth": 2, "TileHeight": 2,
+                                   "ThumbnailCount": 12, "Interval": 1000]
+        let item = MediaItem(["Id": "movie", "Type": "Movie", "Trickplay": ["movie": ["160": info]]])
+        let choice = try XCTUnwrap(TrickplaySelection(item: item, selectedSourceID: "alternate"))
+        XCTAssertEqual(choice.sourceID, "movie")
+        XCTAssertEqual(choice.info.location(seconds: 3.9)?.sheet, 0)
+        XCTAssertEqual(choice.info.location(seconds: 4)?.sheet, 1)
+        XCTAssertNotEqual(choice.sheetKey(contextID: "account", itemID: "movie", sheet: 0),
+                          choice.sheetKey(contextID: "account", itemID: "other", sheet: 0))
+        let multi = MediaItem(["Id": "movie", "Type": "Movie",
+                               "Trickplay": ["movie": ["160": info], "alternate": ["160": info]]])
+        XCTAssertEqual(TrickplaySelection(item: multi, selectedSourceID: "alternate")?.sourceID, "alternate")
+    }
+
+    func testPlaybackTimeFormatsHourBoundary() {
+        XCTAssertEqual(playbackTime(3599), "59:59")
+        XCTAssertEqual(playbackTime(3600), "1:00:00")
+        XCTAssertEqual(playbackTime(6167), "1:42:47")
+        XCTAssertEqual(playbackTime(.infinity), "0:00")
+    }
+}

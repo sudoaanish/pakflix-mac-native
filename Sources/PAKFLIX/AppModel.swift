@@ -10,6 +10,7 @@ enum Screen: Hashable {
     case extrasGrid(ExtrasGrid)
     case audiobooks, collections
     case library(String)
+    case person(MediaPerson)
     case mergedPersonalLibraries
     case libraryGenre(libraryID: String, name: String)
     case personalFolder(libraryID: String, folderID: String, name: String)
@@ -251,6 +252,8 @@ final class AppModel: ObservableObject {
     @Published var searchFocusGeneration = 0
     var searchFocusPending = false
     @Published var focusRestorationGeneration = 0
+    var personCreditFocus: String?
+    @Published var personRefreshGeneration = 0
     weak var window: NSWindow?
     var scrollBookmarks: [String: CGPoint] = [:]
     var focusedCardItem: MediaItem?
@@ -446,7 +449,7 @@ final class AppModel: ObservableObject {
         catalogTasks.values.forEach { $0.cancel() }; catalogTasks = [:]; catalogGenerations = [:]
         homePhase = .idle; librariesPhase = .idle; detailPhase = .idle; seasonPhase = .idle; extrasPhase = .idle
         refreshStatus = ""; homeRowTotals = [:]; homeRowNext = [:]; homeRowLoading = []; homeRowErrors = [:]
-        navigation = []; scrollBookmarks = [:]; focusBookmarks = [:]; catalogOptions = [:]; catalogPageSizes = [:]
+        navigation = []; personCreditFocus = nil; scrollBookmarks = [:]; focusBookmarks = [:]; catalogOptions = [:]; catalogPageSizes = [:]
         catalogs = [:]; resume = []; continueListening = []; latestAudiobooks = []; latestAudiobookPhase = .idle; audiobookChapters = [:]; audiobookMetadata = [:]; audiobookDescriptions = [:]; nextUp = []; latestMovies = []; latestShows = []
         collections = []; heroItems = []; libraries = []; navigationLayout = NavigationLayout(); customizingNavigation = false; genres = [:]; favorites = [:]; played = [:]
         selectedItem = nil; selectedSeasonDetails = nil; selectedSeasonID = nil; seasons = []; episodes = []
@@ -765,6 +768,7 @@ final class AppModel: ObservableObject {
     func refreshVisible() {
         if screen == .home { scheduleHomeRefresh() }
         else if screen == .details, let item = selectedItem { openDetails(item, preservePrevious: true) }
+        else if case .person = screen { personRefreshGeneration += 1 }
         else if screen != .player && screen != .mergedPersonalLibraries { loadCatalog(screen, reset: true, pageSize: catalogPageSizes[screen] ?? 42) }
     }
 

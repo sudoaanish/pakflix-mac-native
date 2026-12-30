@@ -308,7 +308,7 @@ extension AppModel {
                     self.audiobookState.timerLabel = audiobookDuration(remaining)
                 } else if let chapterEnd {
                     remaining = (chapterEnd - self.player.position) / self.player.speed
-                    self.audiobookState.timerLabel = "Chapter ends at " + listeningTime(chapterEnd)
+                    self.audiobookState.timerLabel = "Chapter ends at " + playbackTime(chapterEnd)
                 } else { return }
                 self.audiobookRevision += 1
                 if remaining <= 0 {

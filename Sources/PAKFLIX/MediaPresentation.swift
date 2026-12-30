@@ -27,17 +27,22 @@ struct RemoteImage: View {
     let key: String
     let namespace: String
     let context: SessionContext?
+    var showsPlaceholder = true
     @State private var image: NSImage?
+    @State private var loadedKey: String?
+    private var targetKey: String { (context?.id.uuidString ?? "") + key }
     var body: some View {
-        Group { if let image { Image(nsImage:image).resizable().scaledToFit() } else { Brand.surface.overlay(Image(systemName:"photo").foregroundColor(Brand.muted)) } }
-        .task(id:(context?.id.uuidString ?? "") + key) {
+        Group { if let image, loadedKey == targetKey { Image(nsImage:image).resizable().scaledToFit().frame(width: showsPlaceholder ? nil : 240, height: showsPlaceholder ? nil : 135) } else if showsPlaceholder { Brand.surface.overlay(Image(systemName:"photo").foregroundColor(Brand.muted)) } }
+        .task(id: targetKey) {
+            let target = targetKey
+            image = nil
             guard let context, context.isValid else { image = nil; return }
             guard let request, let data = try? await ArtworkCache.shared.data(for:request,namespace:namespace,context:context) else { return }
             let decoded = await Task.detached(priority:.utility) { () -> SpriteImage? in
                 guard let source = CGImageSourceCreateWithData(data as CFData,nil), let cg = CGImageSourceCreateImageAtIndex(source,0,[kCGImageSourceShouldCacheImmediately:true] as CFDictionary) else { return nil }
                 return SpriteImage(image:cg)
             }.value
-            if context.isValid, !Task.isCancelled, let decoded { image = NSImage(cgImage:decoded.image,size:.zero) }
+            if context.isValid, !Task.isCancelled, let decoded { image = NSImage(cgImage:decoded.image,size:.zero); loadedKey = target }
         }
     }
 }
@@ -103,38 +108,76 @@ actor TrickplayCache {
         return decoded
     }
 }
+struct TrickplaySelection {
+    let sourceID: String
+    let info: TrickplayInfo
+
+    init?(item: MediaItem, selectedSourceID: String) {
+        for source in [selectedSourceID, item.id] {
+            let candidates = item.trickplay[source]?.values.filter { $0.location(seconds: 0) != nil }
+            if let info = candidates?.min(by: { $0.width < $1.width }) {
+                self.sourceID = source
+                self.info = info
+                return
+            }
+        }
+        return nil
+    }
+
+    func sheetKey(contextID: String, itemID: String, sheet: Int) -> String {
+        "\(contextID)|\(itemID)|\(sourceID)|\(info.width)|\(info.height)|\(info.columns)|\(info.rows)|\(info.count)|\(info.interval)|\(sheet)"
+    }
+}
+
 struct SeekArtwork: View {
     let api: JellyfinAPI
     let choice: PlaybackChoice
     let seconds: Double
+    @State private var height: CGFloat = 36
     @State private var image: NSImage?
     @State private var imageTarget: String?
-    private var targetID: String { "\(api.context?.id.uuidString ?? "")|\(choice.item.id)|\(choice.source.id)|\(location?.sheet ?? -1)|\(location?.row ?? -1)|\(location?.column ?? -1)" }
-    private var info: TrickplayInfo? { choice.item.trickplay[choice.source.id]?.values.sorted{$0.width < $1.width}.first ?? choice.item.trickplay[choice.item.id]?.values.sorted{$0.width < $1.width}.first }
-    private var location: (sheet:Int,column:Int,row:Int)? { info?.location(seconds:seconds) }
-    private var chapter: MediaChapter? { choice.item.chapters.last{$0.start <= seconds} }
+    private var selection: TrickplaySelection? { TrickplaySelection(item: choice.item, selectedSourceID: choice.source.id) }
+    private var location: (sheet:Int,column:Int,row:Int)? { selection?.info.location(seconds: seconds) }
+    private func sheetKey(_ sheet: Int) -> String {
+        let contextID = api.context?.id.uuidString ?? ""
+        return selection?.sheetKey(contextID: contextID, itemID: choice.item.id, sheet: sheet)
+            ?? "\(contextID)|\(choice.item.id)|\(choice.source.id)|none"
+    }
+    private var targetID: String { sheetKey(location?.sheet ?? -1) + "|\(location?.row ?? -1)|\(location?.column ?? -1)" }
+    private var chapter: MediaChapter? { choice.item.chapters.filter { $0.start <= seconds }.max { $0.start < $1.start } }
     var body: some View {
         VStack(spacing:6) {
             if let image, imageTarget == targetID { Image(nsImage:image).resizable().scaledToFit().frame(width:240,height:135).cornerRadius(8) }
-            else if let chapter, chapter.imageTag != nil {
-                RemoteImage(request:api.imageRequest(path:"/Items/\(choice.item.id)/Images/Chapter/\(chapter.index)?maxWidth=320"),key:"\(choice.item.id)|\(chapter.index)",namespace:api.cacheNamespace ?? "",context:api.context).frame(width:240,height:135)
+            else if let chapter, let tag = chapter.imageTag, !tag.isEmpty {
+                RemoteImage(request:api.imageRequest(path:"/Items/\(choice.item.id)/Images/Chapter/\(chapter.index)?maxWidth=320&tag=\(tag.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "")"),key:"\(choice.item.id)|\(chapter.index)|\(tag)",namespace:api.cacheNamespace ?? "",context:api.context,showsPlaceholder:false).frame(maxWidth:240,maxHeight:135)
             }
-            Text(String(format:"%d:%02d",Int(seconds)/60,Int(seconds)%60) + (chapter.map{" · " + $0.name} ?? "")).font(Brand.metadata.monospacedDigit()).lineLimit(1)
+            Text(playbackTime(seconds) + (chapter.map{" · " + $0.name} ?? "")).font(Brand.metadata.monospacedDigit()).lineLimit(1)
         }.padding(10).modifier(FloatingSurface())
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height = $0 }
+            .offset(y: -height)
         .task(id:targetID) {
             let target = targetID
             guard let owner = api.context, api.owns(owner) else { image = nil; return }
-            guard let info, let location, let request = api.imageRequest(path:"/Videos/\(choice.item.id)/Trickplay/\(info.width)/\(location.sheet).jpg?mediaSourceId=\(choice.source.id)") else { image = nil; return }
-            let key = "\(api.cacheNamespace ?? "")|\(choice.source.id)|\(info.width)|\(location.sheet)"
+            guard let selection, let location,
+                  let request = api.imageRequest(path: "/Videos/\(choice.item.id)/Trickplay/\(selection.info.width)/\(location.sheet).jpg?mediaSourceId=\(selection.sourceID)") else {
+                image = nil
+                return
+            }
+            let info = selection.info
+            let key = sheetKey(location.sheet)
             do {
                 let sprite = try await TrickplayCache.shared.sprite(request:request,key:key,context:owner)
                 try Task.checkCancellation()
                 guard api.owns(owner) else { return }
-                guard let crop = sprite.cropping(to:CGRect(x:location.column * info.width,y:location.row * info.height,width:info.width,height:info.height)) else { return }
+                let rect = CGRect(x: CGFloat(location.column) * CGFloat(info.width),
+                                  y: CGFloat(location.row) * CGFloat(info.height),
+                                  width: CGFloat(info.width), height: CGFloat(info.height))
+                guard CGRect(x: 0, y: 0, width: sprite.width, height: sprite.height).contains(rect),
+                      let crop = sprite.cropping(to: rect) else { return }
                 image = NSImage(cgImage:crop,size:.zero); imageTarget = target
                 let lastSheet = (info.count - 1) / (info.columns * info.rows)
-                if location.sheet < lastSheet, let adjacent = api.imageRequest(path:"/Videos/\(choice.item.id)/Trickplay/\(info.width)/\(location.sheet + 1).jpg?mediaSourceId=\(choice.source.id)") {
-                    _ = try? await TrickplayCache.shared.sprite(request:adjacent,key:"\(api.cacheNamespace ?? "")|\(choice.source.id)|\(info.width)|\(location.sheet + 1)",context:owner)
+                if location.sheet < lastSheet, let adjacent = api.imageRequest(path:"/Videos/\(choice.item.id)/Trickplay/\(info.width)/\(location.sheet + 1).jpg?mediaSourceId=\(selection.sourceID)") {
+                    _ = try? await TrickplayCache.shared.sprite(request:adjacent,key:sheetKey(location.sheet + 1),context:owner)
                 }
             } catch { if !Task.isCancelled { image = nil } }
         }

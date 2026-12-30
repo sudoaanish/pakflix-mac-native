@@ -33,7 +33,7 @@ enum AudiobookChapters {
     }
 }
 
-func listeningTime(_ seconds: Double) -> String {
+func playbackTime(_ seconds: Double) -> String {
     let value = Int(min(86_400_000, max(0, seconds.isFinite ? seconds : 0)))
     let hours = value / 3600
     return hours > 0
@@ -75,9 +75,17 @@ struct AudiobookDetailsView: View {
                     cover.frame(width: 208, height: 208)
                     VStack(alignment: .leading, spacing: 10) {
                         Text(item.name).font(Brand.page).fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
-                        if !author.isEmpty { Text("Written by \(author)") }
+                        if !author.isEmpty {
+                            AudiobookCreditLine(model: model, label: "Written by",
+                                               people: item.people.filter { ["author", "writer"].contains($0.type.lowercased()) },
+                                               fallback: author)
+                        }
                         else if !item.artists.isEmpty { Text(item.artists.joined(separator: ", ")) }
-                        if !narrator.isEmpty { Text("Narrated by \(narrator)") }
+                        if !narrator.isEmpty {
+                            AudiobookCreditLine(model: model, label: "Narrated by",
+                                               people: item.people.filter { $0.type.lowercased() == "narrator" },
+                                               fallback: narrator)
+                        }
                         if let series = item.seriesName ?? edition?.seriesPrimary?.name, !series.isEmpty {
                             Text([series, edition?.seriesPrimary?.position.map { "Book \($0)" }].compactMap { $0 }.joined(separator: " · "))
                         }
@@ -194,6 +202,8 @@ struct AudiobookPlayerView: View {
     @ObservedObject var player: PlayerHost
     let item: MediaItem
     @State private var dragging = false
+    @State private var volumeKeyMonitor: Any?
+    @State private var menuDepth = 0
     @State private var target = 0.0
     @State private var hoverTime: Double?
     @State private var editingBookmark = false
@@ -238,7 +248,7 @@ struct AudiobookPlayerView: View {
                         Button("Cancel") { model.stopAudiobook() }.buttonStyle(QuietButtonStyle())
                     }
                     if let recovery = model.audiobookRecovery(item), player.audioStarted {
-                        Button("Use Local Position · " + listeningTime(recovery)) {
+                        Button("Use Local Position · " + playbackTime(recovery)) {
                             if let position = model.takeAudiobookRecovery(item) { model.seekAudiobook(position) }
                         }.buttonStyle(QuietButtonStyle())
                     }
@@ -294,6 +304,20 @@ struct AudiobookPlayerView: View {
                     }
                 }.ignoresSafeArea()
             }
+            .modifier(PlaybackVolumeOverlay(player: player))
+            .onReceive(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)) { _ in menuDepth += 1 }
+            .onReceive(NotificationCenter.default.publisher(for: NSMenu.didEndTrackingNotification)) { _ in menuDepth = max(0, menuDepth - 1) }
+            .onAppear {
+                volumeKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+                    guard event.window === model.window, model.screen == .player, menuDepth == 0,
+                          !editingBookmark, handleVolumeKey(event, player: player) else { return event }
+                    return nil
+                }
+            }
+            .onDisappear {
+                if let volumeKeyMonitor { NSEvent.removeMonitor(volumeKeyMonitor) }
+                volumeKeyMonitor = nil
+            }
             .alert("Add Bookmark", isPresented: $editingBookmark) {
                 TextField("Note (optional)", text: $note)
                 Button("Save") { model.addAudiobookBookmark(note); note = "" }
@@ -317,7 +341,7 @@ struct AudiobookPlayerView: View {
                     GeometryReader { proxy in
                         if let time = hoverTime {
                             let name = chapters.last { $0.start <= time }.map { AudiobookChapters.displayName($0.name) }
-                            Text([listeningTime(time), name].compactMap { $0 }.joined(separator: " · "))
+                            Text([playbackTime(time), name].compactMap { $0 }.joined(separator: " · "))
                                 .font(Brand.metadata).lineLimit(1).padding(.horizontal, 8).padding(.vertical, 5)
                                 .modifier(FloatingSurface())
                                 .frame(width: min(250, proxy.size.width), alignment: .center)
@@ -327,7 +351,7 @@ struct AudiobookPlayerView: View {
                     }.allowsHitTesting(false).accessibilityHidden(true)
                 }
             HStack {
-                Text(listeningTime(position)).monospacedDigit()
+                Text(playbackTime(position)).monospacedDigit()
                 Spacer()
                 Text(audiobookDuration(max(0, player.duration - position) / player.speed) + " left at " + player.speed.formatted() + "×").monospacedDigit()
             }.foregroundStyle(.secondary)
@@ -348,7 +372,7 @@ struct AudiobookPlayerView: View {
                     Button("Add Bookmark…") { editingBookmark = true }
                     Button("Quick Bookmark") { model.addAudiobookBookmark("") }
                     ForEach(model.audiobookBookmarks(item.id)) { bookmark in
-                        Menu(listeningTime(bookmark.position) + (bookmark.note.isEmpty ? "" : " · " + bookmark.note)) {
+                        Menu(playbackTime(bookmark.position) + (bookmark.note.isEmpty ? "" : " · " + bookmark.note)) {
                             Button("Jump to Bookmark") { model.seekAudiobook(bookmark.position) }
                             Button("Delete Bookmark", role: .destructive) { model.deleteAudiobookBookmark(bookmark, itemID: item.id) }
                         }
@@ -395,7 +419,7 @@ private func chapterLabel(_ chapter: MediaChapter) -> some View {
     HStack {
         Text(AudiobookChapters.displayName(chapter.name))
         Spacer()
-        Text(listeningTime(chapter.start)).monospacedDigit().foregroundStyle(.secondary)
+        Text(playbackTime(chapter.start)).monospacedDigit().foregroundStyle(.secondary)
     }.padding(.horizontal, 10).frame(minHeight: 38).contentShape(Rectangle())
 }
 
@@ -474,7 +498,7 @@ private struct AudiobookLookupView: View {
                         Text(match.title).font(.headline)
                         Text(editionFacts(match.narrators, minutes: match.runtimeLengthMin)).lineLimit(3)
                         if item.runtimeTicks > 0 {
-                            Text("Your recording · " + listeningTime(Double(item.runtimeTicks) / 10_000_000))
+                            Text("Your recording · " + playbackTime(Double(item.runtimeTicks) / 10_000_000))
                                 .foregroundStyle(.secondary)
                         }
                     }

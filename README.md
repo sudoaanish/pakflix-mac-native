@@ -23,7 +23,9 @@ Direct Play movies and TV with multichannel audio, revisit home videos and photo
 
 Direct Play compatible files and use VideoToolbox hardware decoding. AVFoundation supports multichannel output, including 5.1 on tested material. Choose audio and subtitle tracks, change streaming quality, and jump to a chapter or preview a scene from the timeline when Jellyfin provides preview images.
 
-Open **Playback Diagnostics** to see Direct Play or transcoding, the active decoder, audio layout, and subtitle selection.
+Open **Playback Diagnostics** to see Direct Play or transcoding, the active decoder, audio layout, and subtitle selection. Timeline previews use the available Trickplay or chapter artwork and show hours on longer titles.
+
+While playing video or an audiobook, press **↑** or **↓** to change PAKFLIX volume and **M** to mute or restore it. The green waveform shows the new level. In the video player, **F** toggles fullscreen and **I** opens diagnostics.
 
 ![PAKFLIX playing a TV episode with Direct Play and multichannel audio diagnostics](docs/images/playback-diagnostics.jpg)
 
@@ -48,6 +50,10 @@ Choose **View → Customize Navigation Bar…** to reorder or hide tabs or merge
 **Continue Watching** and **Next Up** put your library progress on Home. Hover over a title for a synopsis and quick actions. During TV playback, the header shows the show name, season, and episode.
 
 ![A library hover preview with a synopsis and quick actions](docs/images/library-preview.jpg)
+
+### Browse by cast, crew, and audiobook credits
+
+Select a credited person to see their portrait and biography when Jellyfin provides them, along with their movies, shows, episodes, and audiobooks in your available libraries.
 
 ### Play bonus features in one click
 

@@ -24,6 +24,10 @@ final class AppCommandRouter: NSObject, NSMenuItemValidation, NSMenuDelegate {
     @objc func rewind(_ sender: Any?) { if model.activeAudiobook != nil { model.audiobookSkip(backward: true) } else { model.player.seekBy(-10) } }
     @objc func forward(_ sender: Any?) { if model.activeAudiobook != nil { model.audiobookSkip(backward: false) } else { model.player.seekBy(10) } }
     @objc func floatingAudiobook(_ sender: Any?) { audiobookControls?.showFloatingPlayer() }
+    @objc func volumeDown(_ sender: Any?) { model.player.adjustKeyboardVolume(by: -5) }
+    @objc func volumeUp(_ sender: Any?) { model.player.adjustKeyboardVolume(by: 5) }
+    @objc func toggleMute(_ sender: Any?) { model.player.toggleKeyboardMute() }
+    @objc func diagnostics(_ sender: Any?) { NotificationCenter.default.post(name: .pakflixDiagnostics, object: nil) }
     @objc func refresh(_ sender: Any?) { model.refreshNavigation() }
     @objc func customizeNavigation(_ sender: Any?) { preview.dismiss(); model.customizingNavigation = true }
 
@@ -56,10 +60,14 @@ final class AppCommandRouter: NSObject, NSMenuItemValidation, NSMenuDelegate {
 
     @objc func help(_ sender: Any?) {
         let alert = NSAlert(); alert.messageText = "Welcome to PAKFLIX"
-        alert.informativeText = "Command-F searches your library. The Go To menu lists navigation shortcuts. Click video to play or pause; double-click it for fullscreen. Space plays or pauses, and arrow keys seek ten seconds. Escape closes a preview, exits fullscreen, or returns to browsing."
+        alert.informativeText = "Command-F searches your library. The Go To menu lists navigation shortcuts. In the video player, Space plays or pauses, Left and Right skip ten seconds, F toggles fullscreen, and I opens diagnostics. Up and Down adjust player volume, and M toggles mute in video and audiobook playback. Tab moves between video controls. Escape closes a preview, exits fullscreen, or returns to browsing."
         if let window { alert.beginSheetModal(for: window) }
     }
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if [#selector(volumeUp(_:)), #selector(volumeDown(_:)), #selector(toggleMute(_:))].contains(item.action) {
+            return model.screen == .player && model.player.mediaOpened && !model.playbackLoading
+        }
+        if item.action == #selector(diagnostics(_:)) { return model.screen == .player && model.activeAudiobook == nil }
         if item.action == #selector(floatingAudiobook(_:)) { return model.activeAudiobook != nil }
         if [#selector(toggle(_:)), #selector(rewind(_:)), #selector(forward(_:))].contains(item.action) { return (model.screen == .player || model.activeAudiobook != nil) && model.player.mediaOpened && !model.playbackLoading }
         if item.action == #selector(destination(_:)) || item.action == #selector(search(_:)) || item.action == #selector(customizeNavigation(_:)) {
@@ -97,8 +105,14 @@ final class AppCommandRouter: NSObject, NSMenuItemValidation, NSMenuDelegate {
         view.addItem(.separator()); command(view, "Enter Full Screen", #selector(fullscreen(_:)), "f", modifiers: [.control, .command])
         let playback = section("Playback")
         command(playback, "Play / Pause", #selector(toggle(_:)), " ", modifiers: [])
-        command(playback, "Skip Back", #selector(rewind(_:)))
-        command(playback, "Skip Forward", #selector(forward(_:)))
+        command(playback, "Skip Back (← in video player)", #selector(rewind(_:)))
+        command(playback, "Skip Forward (→ in video player)", #selector(forward(_:)))
+        playback.addItem(.separator())
+        command(playback, "Raise Volume (↑)", #selector(volumeUp(_:)))
+        command(playback, "Lower Volume (↓)", #selector(volumeDown(_:)))
+        command(playback, "Mute / Unmute (M)", #selector(toggleMute(_:)))
+        command(playback, "Toggle Fullscreen (F in video player)", #selector(fullscreen(_:)))
+        command(playback, "Playback Diagnostics (I)", #selector(diagnostics(_:)))
         let windows = section("Window")
         windows.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         windows.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")

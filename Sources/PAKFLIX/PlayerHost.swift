@@ -219,7 +219,23 @@ final class PlayerHost: ObservableObject {
         if usesNativeAudiobook { seek(max(0, min(position + seconds, duration))) }
         else { view.seek(by: seconds); refresh() }
     }
+    @Published private(set) var volumeFeedback = 0
+    private var lastAudibleVolume = 100
+
+    func adjustKeyboardVolume(by step: Int) {
+        setVolume(volume + step)
+        volumeFeedback += 1
+    }
+
+    func toggleKeyboardMute() {
+        setVolume(volume == 0 ? lastAudibleVolume : 0)
+        volumeFeedback += 1
+    }
+
     func setVolume(_ value: Int) {
+        let value = min(100, max(0, value))
+        if volume > 0 && value == 0 { lastAudibleVolume = volume }
+
         if let nativeAudio {
             volume = max(0, min(100, value))
             nativeAudio.player.volume = Float(volume) / 100
