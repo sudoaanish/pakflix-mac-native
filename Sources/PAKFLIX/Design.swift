@@ -169,24 +169,24 @@ struct GlassSearchField: NSViewRepresentable {
     @Binding var text: String
     let focus: Bool
     var focusGeneration = 0
-    var secure = false
-    var placeholder = "Movies, shows, episodes"
+    var placeholder = "Movies, shows, episodes, audiobooks"
     func makeCoordinator() -> Coordinator { Coordinator(self) }
-    func makeNSView(context: Context) -> NSSearchField {
-        let field = NSSearchField(); field.placeholderString = placeholder; field.isBezeled = false; field.drawsBackground = false
+    func makeNSView(context: Context) -> NSTextField {
+        let field = NSTextField(); field.placeholderString = placeholder; field.isBezeled = false; field.isBordered = false; field.drawsBackground = false
+        field.cell?.usesSingleLineMode = true
         field.font = .systemFont(ofSize:16); field.textColor = .labelColor; field.focusRingType = .none
         field.delegate = context.coordinator; field.setAccessibilityLabel("Search library"); return field
     }
-    func updateNSView(_ view: NSSearchField, context: Context) {
+    func updateNSView(_ view: NSTextField, context: Context) {
         context.coordinator.parent = self
         if view.stringValue != text { view.stringValue = text }
         if focus && (context.coordinator.lastFocus != focusGeneration) { context.coordinator.lastFocus = focusGeneration; DispatchQueue.main.async { view.window?.makeFirstResponder(view) } }
     }
-    final class Coordinator: NSObject, NSSearchFieldDelegate {
+    final class Coordinator: NSObject, NSTextFieldDelegate {
         var parent: GlassSearchField
         var lastFocus: Int?
         init(_ parent: GlassSearchField) { self.parent = parent }
-        func controlTextDidChange(_ obj: Notification) { if let view = obj.object as? NSSearchField { parent.text = view.stringValue } }
+        func controlTextDidChange(_ obj: Notification) { if let view = obj.object as? NSTextField { parent.text = view.stringValue } }
     }
 }
 

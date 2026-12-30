@@ -253,6 +253,7 @@ final class AppModel: ObservableObject {
     var searchFocusPending = false
     @Published var focusRestorationGeneration = 0
     var personCreditFocus: String?
+    @Published var personCreditCategories: [String: String] = [:]
     @Published var personRefreshGeneration = 0
     weak var window: NSWindow?
     var scrollBookmarks: [String: CGPoint] = [:]
@@ -449,7 +450,7 @@ final class AppModel: ObservableObject {
         catalogTasks.values.forEach { $0.cancel() }; catalogTasks = [:]; catalogGenerations = [:]
         homePhase = .idle; librariesPhase = .idle; detailPhase = .idle; seasonPhase = .idle; extrasPhase = .idle
         refreshStatus = ""; homeRowTotals = [:]; homeRowNext = [:]; homeRowLoading = []; homeRowErrors = [:]
-        navigation = []; personCreditFocus = nil; scrollBookmarks = [:]; focusBookmarks = [:]; catalogOptions = [:]; catalogPageSizes = [:]
+        navigation = []; personCreditFocus = nil; personCreditCategories = [:]; scrollBookmarks = [:]; focusBookmarks = [:]; catalogOptions = [:]; catalogPageSizes = [:]
         catalogs = [:]; resume = []; continueListening = []; latestAudiobooks = []; latestAudiobookPhase = .idle; audiobookChapters = [:]; audiobookMetadata = [:]; audiobookDescriptions = [:]; nextUp = []; latestMovies = []; latestShows = []
         collections = []; heroItems = []; libraries = []; navigationLayout = NavigationLayout(); customizingNavigation = false; genres = [:]; favorites = [:]; played = [:]
         selectedItem = nil; selectedSeasonDetails = nil; selectedSeasonID = nil; seasons = []; episodes = []

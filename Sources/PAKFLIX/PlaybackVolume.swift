@@ -14,7 +14,7 @@ struct PlaybackVolumeOverlay: ViewModifier {
             if visible {
                 VStack(spacing: 8) {
                     HStack {
-                        Text("Volume")
+                        Text("Player Volume")
                         Spacer()
                         Text(player.volume == 0 ? "Muted" : "\(player.volume)%").monospacedDigit()
                     }.font(.subheadline.weight(.semibold))
@@ -33,8 +33,9 @@ struct PlaybackVolumeOverlay: ViewModifier {
                     .accessibilityHidden(true)
             }
         }
-            .task(id: player.volumeFeedback) {
-                guard player.volumeFeedback > 0 else { return }
+            .onChange(of: player.volumeFeedback) { _, value in feedback = value }
+            .task(id: feedback) {
+                guard feedback != nil else { return }
                 withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) {
                     visible = true
                     pulsing = !reduceMotion

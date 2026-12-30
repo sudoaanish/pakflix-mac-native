@@ -866,8 +866,25 @@ private struct SearchView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack { Text("Search").font(Brand.page); Spacer(); if let total = model.catalogs[.search]?.total, total > 0 { Text("\(total) results").font(Brand.metadata).foregroundColor(Brand.muted) } }
                 .padding(.horizontal, Brand.margin(width)).padding(.top, 24)
-            GlassSearchField(text: Binding(get: { model.searchTerm }, set: { model.updateSearch($0) }), focus: searchFocused, focusGeneration:model.searchFocusGeneration)
-                .padding(.horizontal, 16).frame(height:48).modifier(FloatingSurface()).frame(maxWidth:680).frame(maxWidth:.infinity).padding(.horizontal, Brand.margin(width))
+            HStack(spacing: 10) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(Brand.muted)
+                    .accessibilityHidden(true)
+                GlassSearchField(
+                    text: Binding(get: { model.searchTerm }, set: { model.updateSearch($0) }),
+                    focus: searchFocused, focusGeneration: model.searchFocusGeneration
+                ).frame(height: 24)
+                if !model.searchTerm.isEmpty {
+                    Button {
+                        model.updateSearch("")
+                        model.searchFocusGeneration += 1
+                    } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(Brand.muted)
+                    }.buttonStyle(.plain).accessibilityLabel("Clear search")
+                }
+            }
+            .padding(.horizontal, 16).frame(height: 48).modifier(FloatingSurface())
+            .frame(maxWidth: 680).frame(maxWidth: .infinity).padding(.horizontal, Brand.margin(width))
             if model.searchTerm.isEmpty { Text("Find something great to watch.").foregroundColor(Brand.muted).padding(Brand.margin(width)); Spacer() }
             else { CatalogView(model: model, target: .search) }
         }.task { try? await Task.sleep(nanoseconds: 100_000_000); searchFocused = true }

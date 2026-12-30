@@ -25,7 +25,7 @@ Direct Play compatible files and use VideoToolbox hardware decoding. AVFoundatio
 
 Open **Playback Diagnostics** to see Direct Play or transcoding, the active decoder, audio layout, and subtitle selection. Timeline previews use the available Trickplay or chapter artwork and show hours on longer titles.
 
-While playing video or an audiobook, press **↑** or **↓** to change PAKFLIX volume and **M** to mute or restore it. The green waveform shows the new level. In the video player, **F** toggles fullscreen and **I** opens diagnostics.
+While playing video or an audiobook, press **↑** or **↓** to change PAKFLIX volume and **M** to mute or restore it. The **Player Volume** waveform shows the new level. Your Mac’s output volume still controls the overall listening level. In the video player, **F** toggles fullscreen and **I** opens diagnostics.
 
 ![PAKFLIX playing a TV episode with Direct Play and multichannel audio diagnostics](docs/images/playback-diagnostics.jpg)
 
@@ -53,7 +53,7 @@ Choose **View → Customize Navigation Bar…** to reorder or hide tabs or merge
 
 ### Browse by cast, crew, and audiobook credits
 
-Select a credited person to see their portrait and biography when Jellyfin provides them, along with their movies, shows, episodes, and audiobooks in your available libraries.
+Select a credited person to see their portrait and biography when Jellyfin provides them, along with their movies, shows, episodes, and audiobooks in your available libraries. Switch between available credit categories and open IMDb, TMDB, or TheTVDB profiles when Jellyfin provides those links.
 
 ### Play bonus features in one click
 
