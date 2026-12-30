@@ -189,6 +189,7 @@ final class AppModel: ObservableObject {
     @Published var heroIndex = 0
     @Published var heroHovered = false
     @Published var searchTerm = ""
+    @Published private(set) var peopleSearch = CatalogBucket()
     @Published var selectedItem: MediaItem?
     @Published var seasons: [MediaItem] = []
     @Published var episodes: [MediaItem] = []
@@ -309,6 +310,7 @@ final class AppModel: ObservableObject {
     var audiobookReportTail: Task<String?, Never>?
     private var scrobbleTask: Task<Void, Never>?
     private var searchTask: Task<Void, Never>?
+    private var peopleSearchTask: Task<Void, Never>?
     private(set) var playbackTask: Task<Void, Never>?
     private(set) var presentationTask: Task<Void, Never>?
     @Published var presentationStatus = ""
@@ -445,6 +447,8 @@ final class AppModel: ObservableObject {
     private func resetUserState() {
         homeGeneration += 1
         searchTask?.cancel(); searchTask = nil
+        peopleSearchTask?.cancel(); peopleSearchTask = nil
+        peopleSearch = CatalogBucket()
         detailTask?.cancel(); detailTask = nil
         mutationTasks.values.forEach { $0.cancel() }; mutationTasks = [:]
         catalogTasks.values.forEach { $0.cancel() }; catalogTasks = [:]; catalogGenerations = [:]
@@ -770,6 +774,7 @@ final class AppModel: ObservableObject {
         if screen == .home { scheduleHomeRefresh() }
         else if screen == .details, let item = selectedItem { openDetails(item, preservePrevious: true) }
         else if case .person = screen { personRefreshGeneration += 1 }
+        else if screen == .search { updateSearch(searchTerm) }
         else if screen != .player && screen != .mergedPersonalLibraries { loadCatalog(screen, reset: true, pageSize: catalogPageSizes[screen] ?? 42) }
     }
 
@@ -839,7 +844,7 @@ final class AppModel: ObservableObject {
         case .shows: return api.catalogCacheKey(kind: "Series", start: start, limit: limit, parentID: showLibrary, genre: catalogOptions[target]?.genre, sort: (catalogOptions[target]?.sort ?? .recent).field, sortOrder: (catalogOptions[target]?.sort ?? .recent).direction)
         case .originals: return api.catalogCacheKey(kind: "Movie,Series", start: start, limit: limit, tag: "pakistan")
         case .originalsGenre(let name): return api.catalogCacheKey(kind: "Movie,Series", start: start, limit: limit, genre: name, tag: "pakistan", sort: "SortName")
-        case .search: return api.catalogCacheKey(kind: "Movie,Series,Episode,AudioBook", start: start, limit: limit, search: searchTerm, sort: "SortName")
+        case .search: return api.catalogCacheKey(kind: "Movie,Series,Episode,AudioBook", start: start, limit: limit, search: searchTerm.trimmingCharacters(in: .whitespacesAndNewlines), sort: "SortName")
         case .genre(let kind, let name): return api.catalogCacheKey(kind: kind, start: start, limit: limit, parentID: kind == "Movie" ? movieLibrary : showLibrary, genre: name, sort: "SortName")
         default: return nil
         }
@@ -858,7 +863,7 @@ final class AppModel: ObservableObject {
         case .shows: return try await api.catalog(kind: "Series", start: start, limit: limit, parentID: showLibrary, genre: catalogOptions[target]?.genre, sort: (catalogOptions[target]?.sort ?? .recent).field, sortOrder: (catalogOptions[target]?.sort ?? .recent).direction, owner: owner)
         case .originals: return try await api.catalog(kind: "Movie,Series", start: start, limit: limit, tag: "pakistan", owner: owner)
         case .originalsGenre(let name): return try await api.catalog(kind: "Movie,Series", start: start, limit: limit, genre: name, tag: "pakistan", sort: "SortName", owner: owner)
-        case .search: return try await api.catalog(kind: "Movie,Series,Episode,AudioBook", start: start, limit: limit, search: searchTerm, sort: "SortName", owner: owner)
+        case .search: return try await api.catalog(kind: "Movie,Series,Episode,AudioBook", start: start, limit: limit, search: searchTerm.trimmingCharacters(in: .whitespacesAndNewlines), sort: "SortName", owner: owner)
         case .genre(let kind, let name): return try await api.catalog(kind: kind, start: start, limit: limit, parentID: kind == "Movie" ? movieLibrary : showLibrary, genre: name, sort: "SortName", owner: owner)
         default: throw APIError.malformedResponse
         }
@@ -905,15 +910,40 @@ final class AppModel: ObservableObject {
     func updateSearch(_ term: String) {
         scrollBookmarks["search"] = .zero
         searchTerm = term
-        searchTask?.cancel(); catalogTasks[.search]?.cancel(); catalogGenerations[.search] = UUID()
-        let owner = api.context
-        var searchBucket = CatalogBucket()
-        if !term.trimmingCharacters(in: .whitespaces).isEmpty { searchBucket.phase = .loading }
-        catalogs[.search] = searchBucket
-        guard !term.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+        searchTask?.cancel()
+        peopleSearchTask?.cancel()
+        catalogTasks[.search]?.cancel()
+        catalogGenerations[.search] = UUID()
+
+        let hasQuery = !term.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        var bucket = CatalogBucket()
+        if hasQuery { bucket.phase = .loading }
+        catalogs[.search] = bucket
+        peopleSearch = bucket
+
+        guard hasQuery, let owner = api.context else { return }
         searchTask = Task {
             try? await Task.sleep(nanoseconds: 300_000_000)
-            if api.owns(owner), !Task.isCancelled { loadCatalog(.search, reset: true, pageSize: catalogPageSizes[.search] ?? 42) }
+            guard api.owns(owner), !Task.isCancelled else { return }
+            loadCatalog(.search, reset: true, pageSize: catalogPageSizes[.search] ?? 42)
+            loadPeopleSearch()
+        }
+    }
+
+    func loadPeopleSearch() {
+        let query = searchTerm.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty, let owner = api.context else { return }
+        peopleSearchTask?.cancel()
+        peopleSearch.phase = .loading
+        peopleSearchTask = Task {
+            do {
+                let page = try await api.searchPeople(query, owner: owner)
+                guard api.owns(owner), !Task.isCancelled else { return }
+                peopleSearch.append(page, reset: true)
+            } catch {
+                guard api.owns(owner), !Task.isCancelled else { return }
+                peopleSearch.phase = .failed("People search is unavailable.")
+            }
         }
     }
 

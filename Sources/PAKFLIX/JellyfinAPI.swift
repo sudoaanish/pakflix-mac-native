@@ -206,6 +206,16 @@ final class JellyfinAPI {
         }
     }
 
+    func searchPeople(_ term: String, owner: SessionContext) async throws -> PagedItems {
+        var query = URLComponents()
+        query.queryItems = [
+            URLQueryItem(name: "UserId", value: owner.session.userId),
+            URLQueryItem(name: "SearchTerm", value: term)
+        ]
+        let json = try await request("/Persons?\(query.percentEncodedQuery ?? "")", owner: owner)
+        return try ValidatedPayload.page(json)
+    }
+
     func personCredits(_ id: String, kind: String, start: Int, owner: SessionContext) async throws -> PagedItems {
         var query = URLComponents()
         query.queryItems = [

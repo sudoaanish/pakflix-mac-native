@@ -32,7 +32,10 @@ struct PersonPortrait: View {
                         fallbackText: person.name)
                 .frame(width: 116, height: 145).clipped().cornerRadius(Brand.cardRadius)
             Text(person.name).font(.system(size: 13, weight: .semibold)).lineLimit(2)
-            Text(person.role.isEmpty ? person.type : person.role).font(.system(size: 12)).foregroundColor(Brand.muted).lineLimit(2)
+            if !person.role.isEmpty || !person.type.isEmpty {
+                Text(person.role.isEmpty ? person.type : person.role)
+                    .font(.system(size: 12)).foregroundColor(Brand.muted).lineLimit(2)
+            }
         }.frame(width: 116).accessibilityElement(children: .combine)
     }
 }

@@ -251,6 +251,13 @@ struct MediaPerson: Identifiable, Hashable {
         type = json["Type"] as? String ?? ""
         imageTag = json["PrimaryImageTag"] as? String
     }
+    init(searchResult: MediaItem) {
+        id = searchResult.id
+        name = searchResult.name
+        role = ""
+        type = ""
+        imageTag = searchResult.imageTag
+    }
     var cacheJSON: [String: Any] { ["Id": id, "Name": name, "Role": role, "Type": type, "PrimaryImageTag": imageTag ?? ""] }
 }
 

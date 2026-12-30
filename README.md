@@ -53,7 +53,7 @@ Choose **View → Customize Navigation Bar…** to reorder or hide tabs or merge
 
 ### Browse by cast, crew, and audiobook credits
 
-Select a credited person to see their portrait and biography when Jellyfin provides them, along with their movies, shows, episodes, and audiobooks in your available libraries. Switch between available credit categories and open IMDb, TMDB, or TheTVDB profiles when Jellyfin provides those links.
+Search by name from **Search**, or select someone from a title’s credits. Open a person to see their portrait and biography when Jellyfin provides them, along with their movies, shows, episodes, and audiobooks in your available libraries. Switch between available credit categories and open IMDb, TMDB, or TheTVDB profiles when Jellyfin provides those links.
 
 ### Play bonus features in one click
 

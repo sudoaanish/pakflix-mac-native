@@ -785,8 +785,18 @@ private struct CatalogView: View {
                             ForEach(Array((model.genres[.originals] ?? []).prefix(5)), id: \.self) { GenreRail(model: model, kind: "Original", name: $0, inset: 0) }
                             Text("All Originals").font(Brand.section)
                         }
-                        if case .failed = bucket.phase { PhaseMessage(phase: bucket.phase) { model.loadCatalog(target, reset: true, pageSize: pageSize) } }
-                        if bucket.items.isEmpty && !(bucket.phase == .loading && target == .search) { PhaseMessage(phase: bucket.phase) { model.loadCatalog(target, reset: true, pageSize: pageSize) } }
+                        if target == .search {
+                            peopleResults
+                            if !bucket.items.isEmpty { Text("Titles").font(Brand.section).accessibilityAddTraits(.isHeader) }
+                            if bucket.phase == .empty && model.peopleSearch.phase == .empty {
+                                Text("No titles or people found.").foregroundStyle(Brand.muted)
+                            }
+                        } else if bucket.phase == .empty {
+                            PhaseMessage(phase: bucket.phase) {}
+                        }
+                        if case .failed = bucket.phase {
+                            PhaseMessage(phase: bucket.phase) { model.loadCatalog(target, reset: true, pageSize: pageSize) }
+                        }
                         if bucket.phase == .loading { ProgressView(bucket.items.isEmpty ? "Loading titles…" : "Refreshing…").font(Brand.metadata).frame(maxWidth: .infinity) }
                         ForEach(AudiobookGrouping.sections(bucket.items.filter { item in narrator.map { model.audiobookNarrators(item).contains($0) } ?? true }, by: grouping, folders: folderNames, collections: collectionNames)) { section in
                             if grouping != .title { Text(section.name).font(Brand.section) }
@@ -826,6 +836,26 @@ private struct CatalogView: View {
             }
         }
     }
+    @ViewBuilder private var peopleResults: some View {
+        let people = model.peopleSearch
+        if !people.items.isEmpty {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("People").font(Brand.section).accessibilityAddTraits(.isHeader)
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 116), spacing: 16, alignment: .topLeading)],
+                          alignment: .leading, spacing: 20) {
+                    ForEach(people.items) { item in
+                        PersonPortrait(model: model, person: MediaPerson(searchResult: item), section: "peopleSearch")
+                    }
+                }
+            }
+        }
+        if case .failed = people.phase {
+            PhaseMessage(phase: people.phase) { model.loadPeopleSearch() }
+        } else if people.phase == .loading {
+            ProgressView("Searching people…").font(Brand.metadata)
+        }
+    }
+
     private var audiobookFilters: some View {
         HStack(spacing: 10) {
             if !narrators.isEmpty {
@@ -864,7 +894,12 @@ private struct SearchView: View {
     @FocusState private var searchFocused: Bool
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack { Text("Search").font(Brand.page); Spacer(); if let total = model.catalogs[.search]?.total, total > 0 { Text("\(total) results").font(Brand.metadata).foregroundColor(Brand.muted) } }
+            HStack {
+                Text("Search").font(Brand.page)
+                Spacer()
+                let total = (model.catalogs[.search]?.total ?? 0) + model.peopleSearch.total
+                if total > 0 { Text(total == 1 ? "1 result" : "\(total) results").font(Brand.metadata).foregroundColor(Brand.muted) }
+            }
                 .padding(.horizontal, Brand.margin(width)).padding(.top, 24)
             HStack(spacing: 10) {
                 Image(systemName: "magnifyingglass")
@@ -885,7 +920,7 @@ private struct SearchView: View {
             }
             .padding(.horizontal, 16).frame(height: 48).modifier(FloatingSurface())
             .frame(maxWidth: 680).frame(maxWidth: .infinity).padding(.horizontal, Brand.margin(width))
-            if model.searchTerm.isEmpty { Text("Find something great to watch.").foregroundColor(Brand.muted).padding(Brand.margin(width)); Spacer() }
+            if model.searchTerm.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { Spacer() }
             else { CatalogView(model: model, target: .search) }
         }.task { try? await Task.sleep(nanoseconds: 100_000_000); searchFocused = true }
         .onChange(of: model.searchFocusGeneration) { _ in DispatchQueue.main.async { searchFocused = true } }
