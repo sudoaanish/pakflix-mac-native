@@ -77,6 +77,7 @@ func preferredEnglishSubtitle(_ streams: [MediaStream]) -> Int? {
 struct MediaSource: Identifiable, Hashable {
     let id: String
     let container: String
+    let path: String?
     let streams: [MediaStream]
     let directStreamURL: String?
     let transcodingURL: String?
@@ -87,6 +88,7 @@ struct MediaSource: Identifiable, Hashable {
     init(_ json: [String: Any]) {
         id = json["Id"] as? String ?? ""
         container = json["Container"] as? String ?? ""
+        path = (json["Path"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         streams = (json["MediaStreams"] as? [[String: Any]] ?? []).map(MediaStream.init)
         directStreamURL = json["DirectStreamUrl"] as? String
         transcodingURL = json["TranscodingUrl"] as? String
@@ -134,6 +136,7 @@ struct MediaItem: Identifiable, Hashable {
     let inheritedArtwork: [String: String]
     let thumbTag: String?
     let criticRating: Double?
+    let storagePath: String?
     let premiereDate: String?
     let externalLinks: [ProviderLink]
     let childCount: Int?
@@ -173,6 +176,7 @@ struct MediaItem: Identifiable, Hashable {
         inheritedArtwork = Dictionary(uniqueKeysWithValues: ["ParentBackdropItemId", "ParentLogoItemId", "ParentThumbItemId", "SeriesId", "ParentLogoImageTag", "ParentThumbImageTag", "SeriesPrimaryImageTag"].compactMap { key in (json[key] as? String).map { (key, $0) } })
         thumbTag = imageTags["Thumb"]
         criticRating = (json["CriticRating"] as? NSNumber)?.doubleValue
+        storagePath = (json["Path"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         premiereDate = json["PremiereDate"] as? String
         externalLinks = (json["ExternalUrls"] as? [[String:Any]] ?? []).compactMap(ProviderLink.init)
         childCount = json["ChildCount"] as? Int; unplayedCount = user["UnplayedItemCount"] as? Int

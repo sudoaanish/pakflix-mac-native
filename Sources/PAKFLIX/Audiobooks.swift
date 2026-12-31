@@ -143,6 +143,7 @@ struct AudiobookDetailsView: View {
                             .textSelection(.enabled)
                     }
                 }
+                MediaStorageLabel(model: model, item: item)
                 if !chapters.isEmpty {
                     Text("Chapters").font(Brand.section)
                     ForEach(chapters) { chapter in

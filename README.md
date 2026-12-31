@@ -41,9 +41,13 @@ Go back to browsing while the book keeps playing. The listening strip, menu bar 
 
 Open a Jellyfin Home Videos & Photos library to browse folders, play videos, or step through photos with the arrow keys.
 
-Home gives you shortcuts to the supported libraries available to your Jellyfin account. Open a movie or TV library to browse by genre.
+Home gives you shortcuts to the supported libraries available to your Jellyfin account. Open a movie or TV library to browse by genre, or open a collection to see its titles in release order.
 
 Choose **View → Customize Navigation Bar…** to reorder or hide tabs or merge your personal media libraries into one entry on Home and in the tab bar. Home stays first, and Originals is an optional tab. PAKFLIX remembers these choices for each Jellyfin account on this Mac.
+
+### See where media is stored
+
+Choose **View → Media Storage…** to label server drives, folders, or entire libraries as **Server** or **Cloud**. For a mixed library, map the paths Jellyfin sees, such as `D:` for local storage and `R:` for an rclone mount. Matching media shows its storage label in the details. PAKFLIX saves these settings on this Mac for each Jellyfin account.
 
 ### Find your next watch
 

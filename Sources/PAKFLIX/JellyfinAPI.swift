@@ -232,6 +232,18 @@ final class JellyfinAPI {
                               cacheKey: "person|\(id)|\(kind)|\(start)", owner: owner)
     }
 
+    func collectionTitles(_ id: String, owner: SessionContext) async throws -> [MediaItem] {
+        var items: [MediaItem] = []
+        var start = 0
+        while true {
+            let page = try await catalog(kind: "Movie,Series", start: start, limit: 100, parentID: id, owner: owner)
+            items.append(contentsOf: page.items)
+            start += page.returned
+            if start >= page.total { return collectionReleaseOrder(items) }
+            guard page.returned > 0 else { throw APIError.malformedResponse }
+        }
+    }
+
     func catalog(kind: String, start: Int, limit: Int, parentID: String? = nil, genre: String? = nil, tag: String? = nil, search: String? = nil, sort: String = "DateCreated", sortOrder: String? = nil, recursive: Bool = true, owner: SessionContext? = nil) async throws -> PagedItems {
         var parts = URLComponents()
         parts.queryItems = [
@@ -407,6 +419,13 @@ final class JellyfinAPI {
         guard let json = try await request("/Users/\(userID)/Items/\(id)", owner: owner) as? [String: Any] else { throw APIError.malformedResponse }
         return try ValidatedPayload.media(json)
     }
+    func ancestorIDs(for itemID: String, owner: SessionContext) async throws -> [String] {
+        guard UUID(uuidString: itemID) != nil || itemID.range(of: #"^[0-9a-fA-F]{32}$"#, options: .regularExpression) != nil
+        else { throw APIError.malformedResponse }
+        let rows = try await request("/Items/\(itemID)/Ancestors?UserId=\(encode(owner.session.userId))", owner: owner)
+        return try ValidatedPayload.rows(rows, allowArray: true).compactMap { $0["Id"] as? String }
+    }
+
     func seasons(_ seriesID: String, owner: SessionContext? = nil) async throws -> [MediaItem] {
         try await items("/Shows/\(seriesID)/Seasons?UserId=\(userID)&Fields=Overview", owner: owner)
     }

@@ -67,6 +67,7 @@ struct RootView: View {
         .environmentObject(preview).modifier(NoNativeFocusRing()).preferredColorScheme(.dark).font(Brand.body)
         .frame(minWidth: 760, minHeight: 440)
         .sheet(isPresented: $model.customizingNavigation) { NavigationCustomizationView(model: model) }
+        .sheet(isPresented: $model.showingMediaStorageSettings) { MediaStorageSettings(model: model) }
         .onChange(of: model.screen) { _ in preview.dismiss() }
         .onChange(of: model.sessionGeneration) { _ in preview.dismiss(); preview.anchors = [:]; preview.items = [:]; preview.sessionGeneration = model.sessionGeneration; model.previewOpen = false }
         .onChange(of: preview.item) { model.previewOpen = $0 != nil }
@@ -946,7 +947,12 @@ private struct DetailsView: View {
                                 if item.overview.count > 260 { Button(synopsisExpanded ? "Show Less" : "Read More") { withAnimation(Brand.spring(reduced: model.reduceMotion)) { synopsisExpanded.toggle() } }.buttonStyle(QuietButtonStyle()).font(.system(size: 13, weight: .semibold)) }
                             }
                         }
-                        if !item.sources.isEmpty { SourceSummary(item:item) }
+                        if !item.sources.isEmpty || item.isPlayable || item.kind == "Series" {
+                            VStack(alignment: .leading, spacing: 6) {
+                                if !item.sources.isEmpty { SourceSummary(item: item) }
+                                if item.isPlayable || item.kind == "Series" { MediaStorageLabel(model: model, item: item) }
+                            }
+                        }
                         if !item.externalLinks.isEmpty { HStack { ForEach(item.externalLinks, id: \.url) { link in Link(link.name,destination:link.url).buttonStyle(ActionStyle()) } } }
                         if !item.studios.isEmpty { Text("Studio  ·  \(item.studios.joined(separator: ", "))").font(Brand.metadata).foregroundColor(Brand.muted) }
                         if !model.episodes.isEmpty || !model.seasons.isEmpty { episodeSection }

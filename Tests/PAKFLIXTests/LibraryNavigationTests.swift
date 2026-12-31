@@ -17,6 +17,39 @@ final class LibraryNavigationTests: XCTestCase {
         XCTAssertEqual(saved.ordered(tabs).filter { saved.visible($0.id) }, [home, two, originals, collections])
     }
 
+    func testCollectionTitlesSortByReleaseYearThenPremiereDate() {
+        let items = [
+            MediaItem(["Id": "unknown", "Type": "Movie"]),
+            MediaItem(["Id": "late", "Type": "Movie", "ProductionYear": 2016]),
+            MediaItem(["Id": "november", "Type": "Movie", "ProductionYear": 2012, "PremiereDate": "2012-11-09T00:00:00Z"]),
+            MediaItem(["Id": "year-only", "Type": "Series", "ProductionYear": 2012]),
+            MediaItem(["Id": "june", "Type": "Movie", "ProductionYear": 2012, "PremiereDate": "2012-06-12T00:00:00Z"]),
+            MediaItem(["Id": "early", "Type": "Movie", "PremiereDate": "2002-06-14T00:00:00Z"])
+        ]
+        XCTAssertEqual(collectionReleaseOrder(items).map(\.id),
+                       ["early", "june", "november", "year-only", "late", "unknown"])
+    }
+
+    func testMediaStorageUsesSpecificPathsBeforeLibraryAssignments() throws {
+        let drive = try XCTUnwrap(MediaStorageRules.pathKey(#"R:\"#))
+        let remote = try XCTUnwrap(MediaStorageRules.pathKey(#"R:\Rclone"#))
+        let rules = MediaStorageRules(paths: [drive: .server, remote: .cloud], libraries: ["movies": .server])
+        XCTAssertEqual(rules.location(for: #"r:\RCLONE\movie.mkv"#), .cloud)
+        XCTAssertEqual(rules.location(for: #"R:\Rclone Backup\movie.mkv"#), .server)
+        XCTAssertNil(rules.location(for: #"T:\movie.mkv"#))
+        XCTAssertNil(MediaStorageRules.pathKey("https://example.com/movie.mkv"))
+
+        let mixed = MediaItem(["Id": "editions", "MediaSources": [
+            ["Id": "one", "Path": #"R:\Rclone\movie.mkv"#],
+            ["Id": "two", "Path": #"D:\movie.mkv"#]
+        ]])
+        XCTAssertTrue(rules.locations(for: mixed).isEmpty)
+        XCTAssertEqual(rules.locations(for: mixed, ancestorIDs: ["movies"]), [.server, .cloud])
+        let single = MediaItem(["Id": "single", "Path": #"R:\Rclone\movie.mkv"#])
+        XCTAssertEqual(rules.locations(for: single, ancestorIDs: ["movies"]), [.cloud])
+        XCTAssertNil(single.cacheJSON["Path"])
+    }
+
     func testPersonalMediaCacheKeepsFoldersPhotosAndVideos() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

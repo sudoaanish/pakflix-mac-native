@@ -29,6 +29,7 @@ final class AppCommandRouter: NSObject, NSMenuItemValidation, NSMenuDelegate {
     @objc func toggleMute(_ sender: Any?) { model.player.toggleKeyboardMute() }
     @objc func diagnostics(_ sender: Any?) { NotificationCenter.default.post(name: .pakflixDiagnostics, object: nil) }
     @objc func refresh(_ sender: Any?) { model.refreshNavigation() }
+    @objc func configureMediaStorage(_ sender: Any?) { preview.dismiss(); model.showingMediaStorageSettings = true }
     @objc func customizeNavigation(_ sender: Any?) { preview.dismiss(); model.customizingNavigation = true }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
@@ -70,7 +71,7 @@ final class AppCommandRouter: NSObject, NSMenuItemValidation, NSMenuDelegate {
         if item.action == #selector(diagnostics(_:)) { return model.screen == .player && model.activeAudiobook == nil }
         if item.action == #selector(floatingAudiobook(_:)) { return model.activeAudiobook != nil }
         if [#selector(toggle(_:)), #selector(rewind(_:)), #selector(forward(_:))].contains(item.action) { return (model.screen == .player || model.activeAudiobook != nil) && model.player.mediaOpened && !model.playbackLoading }
-        if item.action == #selector(destination(_:)) || item.action == #selector(search(_:)) || item.action == #selector(customizeNavigation(_:)) {
+        if item.action == #selector(destination(_:)) || item.action == #selector(search(_:)) || item.action == #selector(customizeNavigation(_:)) || item.action == #selector(configureMediaStorage(_:)) {
             return model.session != nil && model.screen != .player
         }
         return true
@@ -98,6 +99,7 @@ final class AppCommandRouter: NSObject, NSMenuItemValidation, NSMenuDelegate {
         command(view, "Refresh", #selector(refresh(_:)), "r")
         view.addItem(.separator())
         command(view, "Customize Navigation Bar…", #selector(customizeNavigation(_:)))
+        command(view, "Media Storage…", #selector(configureMediaStorage(_:)))
         let destinations = NSMenu(title: "Go To")
         destinations.delegate = self
         destinationsMenu = destinations

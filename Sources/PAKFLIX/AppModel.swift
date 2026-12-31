@@ -46,6 +46,27 @@ final class AppModel: ObservableObject {
     @Published var audiobookMetadata: [String: AudiobookMetadata] = [:]
     @Published var audiobookDescriptions: [String: String] = [:]
     @Published var customizingNavigation = false
+    @Published var showingMediaStorageSettings = false
+    @Published private(set) var mediaStorageRules = MediaStorageRules()
+    private(set) var storageRulesRevision = 0
+
+    func setStoragePath(_ path: String, location: MediaStorageLocation?) {
+        guard let key = MediaStorageRules.pathKey(path) else { return }
+        mediaStorageRules.paths[key] = location
+        saveMediaStorageRules()
+    }
+
+    func setStorageLibrary(_ id: String, location: MediaStorageLocation?) {
+        mediaStorageRules.libraries[id] = location
+        saveMediaStorageRules()
+    }
+
+    private func saveMediaStorageRules() {
+        storageRulesRevision += 1
+        guard let namespace = api.cacheNamespace else { return }
+        AppEnvironment.current.preferences.set(try? JSONEncoder().encode(mediaStorageRules), forKey: "mediaStorage|" + namespace)
+    }
+
     @Published private var navigationLayout = NavigationLayout()
 
     var personalLibraries: [LibraryView] { libraries.filter(\.isPersonalMedia) }
@@ -456,6 +477,7 @@ final class AppModel: ObservableObject {
         refreshStatus = ""; homeRowTotals = [:]; homeRowNext = [:]; homeRowLoading = []; homeRowErrors = [:]
         navigation = []; personCreditFocus = nil; personCreditCategories = [:]; scrollBookmarks = [:]; focusBookmarks = [:]; catalogOptions = [:]; catalogPageSizes = [:]
         catalogs = [:]; resume = []; continueListening = []; latestAudiobooks = []; latestAudiobookPhase = .idle; audiobookChapters = [:]; audiobookMetadata = [:]; audiobookDescriptions = [:]; nextUp = []; latestMovies = []; latestShows = []
+        showingMediaStorageSettings = false; mediaStorageRules = MediaStorageRules()
         collections = []; heroItems = []; libraries = []; navigationLayout = NavigationLayout(); customizingNavigation = false; genres = [:]; favorites = [:]; played = [:]
         selectedItem = nil; selectedSeasonDetails = nil; selectedSeasonID = nil; seasons = []; episodes = []
         specialFeatures = []; showExtras = []; showExtrasPhase = .idle
@@ -505,6 +527,13 @@ final class AppModel: ObservableObject {
                let data = AppEnvironment.current.preferences.data(forKey: "navigationLayout|" + namespace),
                let layout = try? JSONDecoder().decode(NavigationLayout.self, from: data) {
                 navigationLayout = layout
+            }
+            if let namespace = api.cacheNamespace,
+               let data = AppEnvironment.current.preferences.data(forKey: "mediaStorage|" + namespace),
+               let rules = try? JSONDecoder().decode(MediaStorageRules.self, from: data),
+               rules != mediaStorageRules {
+                mediaStorageRules = rules
+                storageRulesRevision += 1
             }
             libraries = result
             librariesPhase = result.isEmpty ? .empty : .loaded
@@ -981,7 +1010,7 @@ final class AppModel: ObservableObject {
             let extrasOwnerID = item.kind == "Series" ? selectedSeasonID : item.id
             specialFeatures = extrasOwnerID.flatMap { api.cachedPage("detail-extras|\($0)")?.items } ?? []
             similarItems = api.cachedPage("detail-similar|\(item.id)")?.items ?? []
-            collectionItems = api.cachedPage("detail-collection|\(item.id)")?.items ?? []
+            collectionItems = collectionReleaseOrder(api.cachedPage("detail-collection|\(item.id)")?.items ?? [])
         }
         detailPhase = .loading
         seasonPhase = .idle; extrasPhase = .loading
@@ -1005,7 +1034,7 @@ final class AppModel: ObservableObject {
                     if let first = seasons.first(where: { $0.id == selectedSeasonID }) ?? seasons.first { await showEpisodes(first) }
                     await seriesExtras
                 } else if full.kind == "BoxSet" {
-                    let result = (try? await api.catalog(kind: "Movie,Series", start: 0, limit: 100, parentID: full.id, owner: owner).items) ?? []
+                    let result = try await api.collectionTitles(full.id, owner: owner)
                     guard api.owns(owner), !Task.isCancelled else { return }
                     collectionItems = result
                     api.cacheSnapshot(collectionItems, key: "detail-collection|\(full.id)")

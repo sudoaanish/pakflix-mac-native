@@ -79,6 +79,26 @@ func uniqueItems(_ items: [MediaItem], includeAudiobooks: Bool = false) -> [Medi
     return items.filter { !$0.id.isEmpty && (VideoContentPolicy.permits($0) || (includeAudiobooks && $0.isAudiobook)) && seen.insert($0.id).inserted }
 }
 
+func collectionReleaseOrder(_ items: [MediaItem]) -> [MediaItem] {
+    let entries = items.enumerated().map { index, item in
+        // Jellyfin supplies ISO 8601 dates. Compare calendar dates without shifting time zones.
+        let day = item.premiereDate.map { String($0.prefix(10)) }
+            .flatMap { $0.range(of: #"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"#, options: .regularExpression) != nil && $0 > "0001-01-01" ? $0 : nil }
+        let year = item.year.flatMap { $0 > 0 ? $0 : nil }
+            ?? day.flatMap { Int($0.prefix(4)) }
+        return (item: item, year: year ?? Int.max, day: day ?? "", index: index)
+    }
+    return entries.sorted { lhs, rhs in
+        if lhs.year != rhs.year { return lhs.year < rhs.year }
+        if lhs.day != rhs.day {
+            if lhs.day.isEmpty { return false }
+            if rhs.day.isEmpty { return true }
+            return lhs.day < rhs.day
+        }
+        return lhs.index < rhs.index
+    }.map(\.item)
+}
+
 struct PagedItems {
     let items: [MediaItem]
     let total: Int
