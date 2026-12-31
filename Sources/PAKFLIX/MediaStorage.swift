@@ -51,14 +51,12 @@ struct MediaStorageLabel: View {
     var body: some View {
         let locations = model.mediaStorageRules.locations(for: item, ancestorIDs: ancestorIDs)
         let name = locations.map(\.rawValue).joined(separator: " and ")
-        Group {
-            if !name.isEmpty {
-                Text("Storage · " + name).font(Brand.metadata).foregroundColor(Brand.muted)
-            }
-        }
-        .task(id: requestID) {
-            await loadAncestors()
-        }
+        Text("Storage · " + name)
+            .font(Brand.metadata).foregroundColor(Brand.muted)
+            .frame(height: name.isEmpty ? 0 : nil)
+            .opacity(name.isEmpty ? 0 : 1)
+            .accessibilityHidden(name.isEmpty)
+            .task(id: requestID) { await loadAncestors() }
     }
 
     private func loadAncestors() async {
