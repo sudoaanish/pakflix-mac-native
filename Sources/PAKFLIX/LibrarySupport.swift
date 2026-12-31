@@ -4,6 +4,37 @@ import ImageIO
 import Foundation
 import SwiftUI
 
+struct SearchFacet: Hashable, Identifiable {
+    enum Kind: String { case genre = "Genre", tag = "Tag" }
+    static let itemTypes = "Movie,Series,Episode,AudioBook"
+    let kind: Kind
+    let name: String
+    var id: Self { self }
+    var title: String { kind.rawValue + " · " + name }
+    var genre: String? { kind == .genre ? name : nil }
+    var tag: String? { kind == .tag ? name : nil }
+}
+
+struct WatchRecommendations {
+    let seed: MediaItem
+    let items: [MediaItem]
+
+    static func ranked(_ candidates: [MediaItem], for seed: MediaItem) -> [MediaItem] {
+        let tags = Set(seed.tags.map { $0.lowercased() })
+        let genres = Set(seed.genres.map { $0.lowercased() })
+        let people = Set(seed.people.map(\.id).filter { !$0.isEmpty })
+        let eligible = uniqueItems(candidates).filter {
+            $0.id != seed.id && !$0.isPlayed && ["Movie", "Series"].contains($0.kind) && $0.extraType == nil
+        }
+        return eligible.map { item in
+            let score = tags.intersection(item.tags.map { $0.lowercased() }).count * 4
+                + genres.intersection(item.genres.map { $0.lowercased() }).count
+                + people.intersection(item.people.map(\.id)).count * 2
+            return (item, score)
+        }.sorted { $0.1 > $1.1 }.prefix(12).map(\.0)
+    }
+}
+
 enum LoadPhase: Equatable {
     case idle, loading, loaded, empty, failed(String)
     var isLoading: Bool { self == .loading }

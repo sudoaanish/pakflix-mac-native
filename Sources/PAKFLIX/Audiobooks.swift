@@ -91,7 +91,7 @@ struct AudiobookDetailsView: View {
                         }
                         let facts = [item.year.map(String.init), edition?.publisherName, edition?.language].compactMap { $0 }
                         if !facts.isEmpty { Text(facts.joined(separator: " · ")).foregroundStyle(.secondary) }
-                        if !item.genres.isEmpty { Text(item.genres.joined(separator: " · ")).foregroundStyle(.secondary) }
+
                         if item.runtimeTicks > 0 {
                             Text(audiobookDuration(Double(item.runtimeTicks) / 10_000_000)).foregroundStyle(.secondary)
                         }
@@ -143,6 +143,7 @@ struct AudiobookDetailsView: View {
                             .textSelection(.enabled)
                     }
                 }
+                DetailFacets(model: model, item: item)
                 MediaStorageLabel(model: model, item: item)
                 if !chapters.isEmpty {
                     Text("Chapters").font(Brand.section)

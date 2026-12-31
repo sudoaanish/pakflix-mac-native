@@ -6,6 +6,7 @@ import SwiftUI
 enum Screen: Hashable {
     case home, originals, movies, shows, search, details, player
     case genre(String, String)
+    case facet(SearchFacet, libraryID: String?)
     case originalsGenre(String)
     case extrasGrid(ExtrasGrid)
     case audiobooks, collections
@@ -199,6 +200,13 @@ final class AppModel: ObservableObject {
     @Published var genres: [Screen: [String]] = [:]
     @Published var resume: [MediaItem] = []
     @Published var nextUp: [MediaItem] = []
+    @Published private(set) var watchRecommendations: WatchRecommendations?
+    @Published private(set) var facetsLoading = false
+    @Published private(set) var searchFacets: [SearchFacet] = []
+    @Published private(set) var localTrailers: [MediaItem] = []
+    private var facetTask: Task<Void, Never>?
+    private var recommendationTask: Task<Void, Never>?
+
     @Published var latestMovies: [MediaItem] = []
     @Published var latestShows: [MediaItem] = []
     @Published var collections: [MediaItem] = []
@@ -470,6 +478,9 @@ final class AppModel: ObservableObject {
         searchTask?.cancel(); searchTask = nil
         peopleSearchTask?.cancel(); peopleSearchTask = nil
         peopleSearch = CatalogBucket()
+        facetTask?.cancel(); facetTask = nil; searchFacets = []; facetsLoading = false
+        recommendationTask?.cancel(); recommendationTask = nil; watchRecommendations = nil
+        localTrailers = []
         detailTask?.cancel(); detailTask = nil
         mutationTasks.values.forEach { $0.cancel() }; mutationTasks = [:]
         catalogTasks.values.forEach { $0.cancel() }; catalogTasks = [:]; catalogGenerations = [:]
@@ -541,6 +552,7 @@ final class AppModel: ObservableObject {
             func removed(_ target: Screen) -> Bool {
                 switch target {
                 case .mergedPersonalLibraries: return mergedPersonalMembers.isEmpty
+                case .facet(_, let id?): return !availableIDs.contains(id)
                 case .library(let id), .libraryGenre(let id, _), .personalFolder(let id, _, _):
                     return !availableIDs.contains(id)
                 default: return false
@@ -602,6 +614,20 @@ final class AppModel: ObservableObject {
         guard let owner = api.context, api.owns(owner), homePhase != .loading else { return }
         homeGeneration += 1
         let generation = homeGeneration
+        recommendationTask?.cancel()
+        recommendationTask = Task {
+            let row = try? await api.watchRecommendations(owner: owner)
+            guard api.owns(owner), generation == homeGeneration, !Task.isCancelled else { return }
+            watchRecommendations = row
+        }
+        facetTask?.cancel()
+        facetsLoading = true
+        facetTask = Task {
+            let facets = try? await api.searchFacets(owner: owner)
+            guard api.owns(owner), !Task.isCancelled else { return }
+            searchFacets = facets ?? []
+            facetsLoading = false
+        }
         homePhase = .loading; refreshStatus = "Refreshing content…"
         async let r = homeResult("resume", owner: owner)
         async let n = homeResult("next", owner: owner)
@@ -873,6 +899,7 @@ final class AppModel: ObservableObject {
         case .shows: return api.catalogCacheKey(kind: "Series", start: start, limit: limit, parentID: showLibrary, genre: catalogOptions[target]?.genre, sort: (catalogOptions[target]?.sort ?? .recent).field, sortOrder: (catalogOptions[target]?.sort ?? .recent).direction)
         case .originals: return api.catalogCacheKey(kind: "Movie,Series", start: start, limit: limit, tag: "pakistan")
         case .originalsGenre(let name): return api.catalogCacheKey(kind: "Movie,Series", start: start, limit: limit, genre: name, tag: "pakistan", sort: "SortName")
+        case .facet: return nil
         case .search: return api.catalogCacheKey(kind: "Movie,Series,Episode,AudioBook", start: start, limit: limit, search: searchTerm.trimmingCharacters(in: .whitespacesAndNewlines), sort: "SortName")
         case .genre(let kind, let name): return api.catalogCacheKey(kind: kind, start: start, limit: limit, parentID: kind == "Movie" ? movieLibrary : showLibrary, genre: name, sort: "SortName")
         default: return nil
@@ -892,10 +919,28 @@ final class AppModel: ObservableObject {
         case .shows: return try await api.catalog(kind: "Series", start: start, limit: limit, parentID: showLibrary, genre: catalogOptions[target]?.genre, sort: (catalogOptions[target]?.sort ?? .recent).field, sortOrder: (catalogOptions[target]?.sort ?? .recent).direction, owner: owner)
         case .originals: return try await api.catalog(kind: "Movie,Series", start: start, limit: limit, tag: "pakistan", owner: owner)
         case .originalsGenre(let name): return try await api.catalog(kind: "Movie,Series", start: start, limit: limit, genre: name, tag: "pakistan", sort: "SortName", owner: owner)
+        case .facet(let facet, let id):
+            return try await api.catalog(kind: facetItemTypes(id), start: start, limit: limit, parentID: id, genre: facet.genre, tag: facet.tag, sort: "SortName", owner: owner)
         case .search: return try await api.catalog(kind: "Movie,Series,Episode,AudioBook", start: start, limit: limit, search: searchTerm.trimmingCharacters(in: .whitespacesAndNewlines), sort: "SortName", owner: owner)
         case .genre(let kind, let name): return try await api.catalog(kind: kind, start: start, limit: limit, parentID: kind == "Movie" ? movieLibrary : showLibrary, genre: name, sort: "SortName", owner: owner)
         default: throw APIError.malformedResponse
         }
+    }
+
+    private func facetItemTypes(_ libraryID: String?) -> String {
+        guard let libraryID, let library = libraries.first(where: { $0.id == libraryID }) else { return SearchFacet.itemTypes }
+        return library.catalogKind == "Series" ? "Series,Episode" : library.catalogKind ?? SearchFacet.itemTypes
+    }
+
+    var matchingFacets: [SearchFacet] {
+        let query = searchTerm.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return [] }
+        return Array(searchFacets.filter { $0.name.localizedStandardContains(query) }.sorted {
+            let firstExact = $0.name.caseInsensitiveCompare(query) == .orderedSame
+            let secondExact = $1.name.caseInsensitiveCompare(query) == .orderedSame
+            if firstExact != secondExact { return firstExact }
+            return $0.name.localizedStandardCompare($1.name) == .orderedAscending
+        }.prefix(24))
     }
 
     private func libraryQuery(_ target: Screen) -> (kind: String, parent: String, sort: CatalogSort, genre: String?, recursive: Bool)? {
@@ -998,6 +1043,7 @@ final class AppModel: ObservableObject {
         if !sameItem { clearCardFocus() }
         detailRevision = UUID()
         let revision = detailRevision
+        if !sameItem { localTrailers = [] }
         selectedItem = api.cachedItem(item.id) ?? item
         if item.isAudiobook { restoreAudiobookEdition(itemID: item.id) }
         if !sameItem {
@@ -1025,6 +1071,8 @@ final class AppModel: ObservableObject {
                 favorites[full.id] = full.isFavorite
                 played[full.id] = full.isPlayed
                 if full.isAudiobook { restoreAudiobookFileMetadata(full); detailPhase = .loaded; return }
+                async let trailers: [MediaItem] = (["Movie", "Series"].contains(full.kind)
+                    ? (try? await api.localTrailers(for: full.id, owner: owner)) ?? [] : [])
                 if full.kind == "Series" {
                     async let seriesExtras: Void = loadExtras(for: full.id, showWide: true, owner: owner, revision: revision)
                     let result = try await api.seasons(full.id, owner: owner)
@@ -1044,6 +1092,9 @@ final class AppModel: ObservableObject {
                 guard api.owns(owner), !Task.isCancelled else { return }
                 let similar = (try? await api.similar(full.id, owner: owner)) ?? []
                 guard api.owns(owner), !Task.isCancelled else { return }
+                let loadedTrailers = await trailers
+                guard api.owns(owner), !Task.isCancelled, detailRevision == revision else { return }
+                localTrailers = loadedTrailers
                 similarItems = similar
                 api.cacheSnapshot(similarItems, key: "detail-similar|\(full.id)")
                 detailPhase = .loaded

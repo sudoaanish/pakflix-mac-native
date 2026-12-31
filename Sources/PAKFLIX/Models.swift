@@ -131,6 +131,7 @@ struct MediaItem: Identifiable, Hashable {
     let taglines: [String]
     let communityRating: Double?
     let isPlayed: Bool
+    let lastPlayedDate: Date?
     let hasSegments: Bool
     let extraType: String?
     let inheritedArtwork: [String: String]
@@ -139,6 +140,7 @@ struct MediaItem: Identifiable, Hashable {
     let storagePath: String?
     let premiereDate: String?
     let externalLinks: [ProviderLink]
+    let trailerLinks: [URL]
     let childCount: Int?
     let unplayedCount: Int?
     let trickplay: [String: [String: TrickplayInfo]]
@@ -178,6 +180,13 @@ struct MediaItem: Identifiable, Hashable {
         criticRating = (json["CriticRating"] as? NSNumber)?.doubleValue
         storagePath = (json["Path"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         premiereDate = json["PremiereDate"] as? String
+        trailerLinks = (json["RemoteTrailers"] as? [[String: Any]] ?? []).compactMap { row in
+            guard let value = row["Url"] as? String, let url = URL(string: value),
+                  url.scheme?.lowercased() == "https", let host = url.host?.lowercased(),
+                  ["youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be", "vimeo.com", "player.vimeo.com"].contains(host),
+                  url.user == nil, url.password == nil else { return nil }
+            return url
+        }
         externalLinks = (json["ExternalUrls"] as? [[String:Any]] ?? []).compactMap(ProviderLink.init)
         childCount = json["ChildCount"] as? Int; unplayedCount = user["UnplayedItemCount"] as? Int
         trickplay = (json["Trickplay"] as? [String:[String:[String:Any]]] ?? [:]).mapValues { $0.mapValues(TrickplayInfo.init) }
@@ -190,6 +199,7 @@ struct MediaItem: Identifiable, Hashable {
         extraType = json["ExtraType"] as? String
         let fractional = ISO8601DateFormatter(); fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let standard = ISO8601DateFormatter()
+        lastPlayedDate = (user["LastPlayedDate"] as? String).flatMap { fractional.date(from: $0) ?? standard.date(from: $0) }
         dateCreated = (json["DateCreated"] as? String).flatMap { fractional.date(from: $0) ?? standard.date(from: $0) }
         dateLastMediaAdded = (json["DateLastMediaAdded"] as? String).flatMap { fractional.date(from: $0) ?? standard.date(from: $0) }
     }

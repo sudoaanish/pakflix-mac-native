@@ -293,6 +293,40 @@ final class JellyfinAPI {
         }
     }
 
+    func searchFacets(owner: SessionContext) async throws -> [SearchFacet] {
+        let json = try ValidatedPayload.object(await request(
+            "/Items/Filters?UserId=\(encode(owner.session.userId))&IncludeItemTypes=\(SearchFacet.itemTypes)",
+            owner: owner
+        ))
+        let genres = (json["Genres"] as? [String] ?? []).map { SearchFacet(kind: .genre, name: $0) }
+        let tags = (json["Tags"] as? [String] ?? []).map { SearchFacet(kind: .tag, name: $0) }
+        return (genres + tags).filter { !$0.name.isEmpty && !$0.name.contains("|") }
+    }
+
+    func localTrailers(for id: String, owner: SessionContext) async throws -> [MediaItem] {
+        let rows = try ValidatedPayload.rows(await request(
+            "/Items/\(encode(id))/LocalTrailers?UserId=\(encode(owner.session.userId))", owner: owner
+        ), allowArray: true)
+        return uniqueItems(try rows.map { row in
+            var item = row
+            if item["Type"] as? String == "Trailer" { item["Type"] = "Video" }
+            item["ExtraType"] = "Trailer"
+            return try ValidatedPayload.media(item)
+        }).filter { $0.id != id && $0.isPlayable }
+    }
+
+    func watchRecommendations(owner: SessionContext) async throws -> WatchRecommendations? {
+        let user = encode(owner.session.userId)
+        let recent = try await items("/Users/\(user)/Items?Recursive=true&IncludeItemTypes=Movie&IsPlayed=true&EnableUserData=true&SortBy=DatePlayed&SortOrder=Descending&Limit=12&Fields=Genres,Tags,People", owner: owner)
+        let cutoff = Date().addingTimeInterval(-30 * 86_400)
+        guard let seed = recent.first(where: {
+            $0.isPlayed && $0.extraType == nil && ($0.lastPlayedDate ?? .distantPast) >= cutoff
+        }) else { return nil }
+        let candidates = try await items("/Items/\(encode(seed.id))/Similar?UserId=\(user)&Limit=40&Fields=Genres,Tags,People", owner: owner)
+        let ranked = WatchRecommendations.ranked(candidates, for: seed)
+        return ranked.count >= 3 ? WatchRecommendations(seed: seed, items: ranked) : nil
+    }
+
     func specialFeatures(_ id: String, owner: SessionContext? = nil) async throws -> [MediaItem] {
         let json = try await request("/Items/\(id)/SpecialFeatures?UserId=\(userID)", owner: owner)
         return try ValidatedPayload.items(json, allowArray: true)

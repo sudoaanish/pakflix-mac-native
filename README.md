@@ -51,6 +51,10 @@ Choose **View → Media Storage…** to label server drives, folders, or entire 
 
 ### Find your next watch
 
+Search by genre or tag as well as title or person. Open a matching genre or tag to browse titles across libraries, or narrow the results to one library. You can also open genres and tags from a title’s details.
+
+Play local trailers from Jellyfin or open its supported remote trailer links in your browser. **Because you watched** suggests unwatched titles on Home when Jellyfin has a recent completed movie and matching recommendations.
+
 **Continue Watching** and **Next Up** put your library progress on Home. Hover over a title for a synopsis and quick actions. During TV playback, the header shows the show name, season, and episode.
 
 ![A library hover preview with a synopsis and quick actions](docs/images/library-preview.jpg)

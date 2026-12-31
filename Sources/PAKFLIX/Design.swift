@@ -169,7 +169,7 @@ struct GlassSearchField: NSViewRepresentable {
     @Binding var text: String
     let focus: Bool
     var focusGeneration = 0
-    var placeholder = "Titles or people"
+    var placeholder = "Titles, people, genres, or tags"
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeNSView(context: Context) -> NSTextField {
         let field = NSTextField(); field.placeholderString = placeholder; field.isBezeled = false; field.isBordered = false; field.drawsBackground = false

@@ -8,8 +8,8 @@ if [[ "$(uname -m)" != arm64 || ! -f /opt/homebrew/opt/mpv/lib/libmpv.2.dylib ]]
 fi
 
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
-version="${PAKFLIX_VERSION:-2.3.2}"
-build_number="${PAKFLIX_BUILD_NUMBER:-20302}"
+version="${PAKFLIX_VERSION:-2.3.3}"
+build_number="${PAKFLIX_BUILD_NUMBER:-20303}"
 variant="${PAKFLIX_BUILD_VARIANT:-release}"
 build_configuration="${PAKFLIX_BUILD_CONFIGURATION:-release}"
 if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || ! "$build_number" =~ ^[1-9][0-9]*$ ]]; then

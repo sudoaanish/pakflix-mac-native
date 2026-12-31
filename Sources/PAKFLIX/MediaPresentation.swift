@@ -7,6 +7,28 @@ struct NoNativeFocusRing: ViewModifier {
         if #available(macOS 14, *) { content.focusEffectDisabled() } else { content }
     }
 }
+struct DetailFacets: View {
+    @ObservedObject var model: AppModel
+    let item: MediaItem
+
+    var body: some View {
+        let facets = item.genres.map { SearchFacet(kind: .genre, name: $0) }
+            + item.tags.map { SearchFacet(kind: .tag, name: $0) }
+        let visible = Array(Set(facets.filter { !$0.name.isEmpty && !$0.name.contains("|") })).sorted {
+            $0.title.localizedStandardCompare($1.title) == .orderedAscending
+        }
+        if !visible.isEmpty {
+            ScrollView(.horizontal) {
+                HStack {
+                    ForEach(visible) { facet in
+                        Button(facet.title) { model.show(.facet(facet, libraryID: nil)) }.buttonStyle(ActionStyle())
+                    }
+                }
+            }
+        }
+    }
+}
+
 struct SourceSummary: View {
     let item: MediaItem
     var body: some View {

@@ -26,6 +26,7 @@ struct RootView: View {
                             } else { CatalogView(model: model, target: model.screen).id(model.screen) }
                         case .mergedPersonalLibraries: MergedPersonalLibrariesView(model: model)
                         case .person(let person): PersonPage(model: model, person: person).id(person.id)
+                        case .facet: CatalogView(model: model, target: model.screen).id(model.screen)
                         case .collections: CatalogView(model: model, target: .collections)
                         case .search: SearchView(model: model)
                         case .details:
@@ -631,6 +632,10 @@ private struct HomeView: View {
                 MediaRail(model: model, title: "Continue Watching", items: model.resume, style: .landscape, rowKey: "resume")
                 MediaRail(model: model, title: "Continue Listening", items: model.continueListening, style: .poster)
                 MediaRail(model: model, title: "Next Up", items: model.nextUp, style: .landscape, rowKey: "next")
+                if let row = model.watchRecommendations {
+                    MediaRail(model: model, title: "Because you watched \(row.seed.name)",
+                              items: row.items.filter { model.played[$0.id] != true }, style: .discovery)
+                }
                 MediaRail(model: model, title: "Recently Added Movies", items: model.latestMovies, style: .discovery, destination: .movies, rowKey: "movies")
                 MediaRail(model: model, title: "Recently Added Shows", items: model.latestShows, style: .discovery, destination: .shows, rowKey: "shows")
                 MediaRail(model: model, title: "Audiobooks", items: model.latestAudiobooks, style: .poster,
@@ -728,6 +733,7 @@ private struct CatalogView: View {
     private var grouping: AudiobookGrouping { isAudiobook ? model.audiobookGrouping : .title }
     private var title: String {
         if case .libraryGenre(_, let name) = target { return name }
+        if case .facet(let facet, _) = target { return facet.title }
         if let destination = model.libraryDestinations.first(where: { $0.screen == target }) { return destination.name }
         switch target { case .collections: return "Collections"; case .audiobooks: return "Audiobooks"; case .movies: return "Movies"; case .shows: return "TV Shows"; case .originals: return "PAKFLIX Originals"; case .genre(_, let name), .originalsGenre(let name): return name; case .search: return "Search Results"; default: return "Titles" }
     }
@@ -749,6 +755,17 @@ private struct CatalogView: View {
                                 audiobookFilters
                             } else if bucket.total > 0 { Text("\(bucket.total) titles").font(Brand.metadata).foregroundColor(Brand.muted) }
                         }
+                    }
+                    if case .facet(let facet, let currentID) = target {
+                        Menu {
+                            Button("All Libraries") { model.show(.facet(facet, libraryID: nil)) }
+                            ForEach(model.libraries.filter { $0.catalogKind != nil && !$0.isPersonalMedia }) { library in
+                                Button(library.name) { model.show(.facet(facet, libraryID: library.id)) }
+                            }
+                        } label: {
+                            MenuLabel(title: model.libraries.first { $0.id == currentID }?.name ?? "All Libraries",
+                                      symbol: "line.3.horizontal.decrease")
+                        }.menuStyle(.borderlessButton).fixedSize()
                     }
                     if hasVideoFilters {
                         HStack(spacing: 16) {
@@ -787,10 +804,18 @@ private struct CatalogView: View {
                             Text("All Originals").font(Brand.section)
                         }
                         if target == .search {
+                            if !model.matchingFacets.isEmpty {
+                                VStack(alignment: .leading, spacing: 12) {
+                                    Text("Genres and Tags").font(Brand.section).accessibilityAddTraits(.isHeader)
+                                    ForEach(model.matchingFacets) { facet in
+                                        Button(facet.title) { model.show(.facet(facet, libraryID: nil)) }.buttonStyle(ActionStyle())
+                                    }
+                                }
+                            }
                             peopleResults
                             if !bucket.items.isEmpty { Text("Titles").font(Brand.section).accessibilityAddTraits(.isHeader) }
-                            if bucket.phase == .empty && model.peopleSearch.phase == .empty {
-                                Text("No titles or people found.").foregroundStyle(Brand.muted)
+                            if bucket.phase == .empty && model.peopleSearch.phase == .empty && model.matchingFacets.isEmpty && !model.facetsLoading {
+                                Text("No titles, people, genres, or tags found.").foregroundStyle(Brand.muted)
                             }
                         } else if bucket.phase == .empty {
                             PhaseMessage(phase: bucket.phase) {}
@@ -941,6 +966,7 @@ private struct DetailsView: View {
                     VStack(alignment: .leading, spacing: 32) {
                         if case .failed = model.detailPhase { PhaseMessage(phase: model.detailPhase) { model.openDetails(item, preservePrevious: true) } }
                         metadata(item)
+                        DetailFacets(model: model, item: item)
                         if !item.overview.isEmpty {
                             VStack(alignment: .leading, spacing: 8) {
                                 Text(item.overview).font(Brand.body).lineSpacing(4).lineLimit(synopsisExpanded ? nil : 4).frame(maxWidth: 760, alignment: .leading)
@@ -1034,7 +1060,14 @@ private struct DetailsView: View {
                     Button { model.play(playable) } label: { Label(playable.actionLabel, systemImage: "play.fill") }
                         .buttonStyle(ActionStyle(prominent: true))
                 } else if item.kind == "Series" && model.detailPhase.isLoading { ProgressView("Finding your next episode…").font(Brand.metadata) }
-                HStack(spacing: 12) { detailStateActions(item) }
+                HStack(spacing: 12) {
+                    if let trailer = model.localTrailers.first {
+                        Button { model.playExtra(trailer) } label: { Label("Trailer", systemImage: "film") }.buttonStyle(ActionStyle())
+                    } else if ["Movie", "Series"].contains(item.kind), let url = item.trailerLinks.first {
+                        Link(destination: url) { Label("Trailer", systemImage: "arrow.up.right") }.buttonStyle(ActionStyle())
+                    }
+                    detailStateActions(item)
+                }
             }.padding(margin)
         }.frame(height: width < 940 ? 320 : 380)
     }
@@ -1045,7 +1078,6 @@ private struct DetailsView: View {
         if item.runtimeMinutes > 0 { parts.append("\(item.runtimeMinutes) min") }
         if let score = item.communityRating { parts.append(String(format: "★ %.1f", score)) }
         if let score = item.criticRating { parts.append(String(format:"Critics %.0f%%", score)) }
-        parts.append(contentsOf: item.genres)
         return Text(parts.joined(separator: "  ·  ")).font(Brand.metadata).foregroundColor(Brand.muted)
     }
     private var episodeSection: some View {

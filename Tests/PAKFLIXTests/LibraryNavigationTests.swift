@@ -50,6 +50,26 @@ final class LibraryNavigationTests: XCTestCase {
         XCTAssertNil(single.cacheJSON["Path"])
     }
 
+    func testRecommendationRankingPrefersTagsAndExcludesWatchedAndExtras() {
+        let seed = MediaItem(["Id": "seed", "Type": "Movie", "Genres": ["Horror"], "Tags": ["Time Loop"]])
+        let genre = MediaItem(["Id": "genre", "Type": "Movie", "Genres": ["Horror"]])
+        let tag = MediaItem(["Id": "tag", "Type": "Movie", "Tags": ["time loop"]])
+        let watched = MediaItem(["Id": "watched", "Type": "Movie", "UserData": ["Played": true]])
+        let trailer = MediaItem(["Id": "extra", "Type": "Video", "ExtraType": "Trailer"])
+        XCTAssertEqual(WatchRecommendations.ranked([genre, watched, tag, seed, trailer, tag], for: seed).map(\.id),
+                       ["tag", "genre"])
+    }
+
+    func testRemoteTrailerLinksOnlyAcceptSupportedHTTPSHosts() {
+        let item = MediaItem(["RemoteTrailers": [
+            ["Url": "https://www.youtube.com/watch?v=example"],
+            ["Url": "https://www.youtube.com.example.org/watch?v=example"],
+            ["Url": "http://youtu.be/example"],
+            ["Url": "https://user@vimeo.com/123"]
+        ]])
+        XCTAssertEqual(item.trailerLinks.map(\.host), ["www.youtube.com"])
+    }
+
     func testPersonalMediaCacheKeepsFoldersPhotosAndVideos() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
